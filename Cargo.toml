@@ -90,6 +90,14 @@ webpki-roots = "=1.0.12"
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 
+# Line tables keep file:line in workspace backtraces; full debug info for
+# dependencies made most of target/debug and of every test binary's link.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
