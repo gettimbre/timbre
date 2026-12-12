@@ -219,7 +219,7 @@ fn serve_asset_evaluates_conditionals_if_range_head_and_headers() {
         &req(Method::Get, &[("if-none-match", r#""0000", W/"dead""#)]),
         Box::new(asset),
         &ServeOptions {
-            client: Some("symfonium".to_owned()),
+            client: Some("lantern".to_owned()),
             download_filename: None,
         },
     );

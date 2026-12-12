@@ -186,7 +186,7 @@ fn scrobble_publishes_played_clears_now_playing_and_rejects_future_time() {
         &alice,
         &Scrobble {
             track: "tr1",
-            client: "Symfonium",
+            client: "Lantern",
             at: None,
             submission: false,
             op_id: None,
@@ -205,7 +205,7 @@ fn scrobble_publishes_played_clears_now_playing_and_rejects_future_time() {
             who,
             &Scrobble {
                 track,
-                client: "Symfonium",
+                client: "Lantern",
                 at: Some(at),
                 submission: true,
                 op_id: None,

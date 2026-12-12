@@ -69,7 +69,7 @@ impl Activity for FakeActivity {
             NowPlayingEntry {
                 user: UserName::normalize("alice").unwrap(),
                 track: "t1".to_owned(),
-                client: "Symfonium".to_owned(),
+                client: "Lantern".to_owned(),
                 updated_at: SystemTime::now(),
             },
             NowPlayingEntry {

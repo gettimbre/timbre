@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn parses_client_info_separates_bitrates_and_rejects_amplification_bomb() {
-        let json = br#"{"name":"Symfonium","maxAudioBitrate":1500000,"maxTranscodingAudioBitrate":128000,"directPlayProfiles":[{"containers":["flac"],"audioCodecs":["flac"],"protocols":["http"]},{"containers":["mp3"],"audioCodecs":[],"protocols":["http"]}],"transcodingProfiles":[{"container":"ogg","audioCodec":"opus","protocol":"http","maxAudioChannels":2}],"codecProfiles":[{"name":"mp3","limitations":[{"name":"audioSamplerate","comparison":"LessThanEqual","values":["48000"]}]},{"name":"opus","limitations":[{"name":"audioSamplerate","comparison":"LessThanEqual","values":["48000"]},{"name":"audioBitrate","comparison":"LessThanEqual","values":["96000"]}]}]}"#;
+        let json = br#"{"name":"Lantern","maxAudioBitrate":1500000,"maxTranscodingAudioBitrate":128000,"directPlayProfiles":[{"containers":["flac"],"audioCodecs":["flac"],"protocols":["http"]},{"containers":["mp3"],"audioCodecs":[],"protocols":["http"]}],"transcodingProfiles":[{"container":"ogg","audioCodec":"opus","protocol":"http","maxAudioChannels":2}],"codecProfiles":[{"name":"mp3","limitations":[{"name":"audioSamplerate","comparison":"LessThanEqual","values":["48000"]}]},{"name":"opus","limitations":[{"name":"audioSamplerate","comparison":"LessThanEqual","values":["48000"]},{"name":"audioBitrate","comparison":"LessThanEqual","values":["96000"]}]}]}"#;
         let info = parse_client_info(json).expect("valid client info");
         let caps = to_capabilities(&info);
         assert_eq!(caps.max_bitrate_kbps, Some(1500));
