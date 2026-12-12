@@ -232,4 +232,5 @@ Contributors and coding agents start at [AGENTS.md](AGENTS.md).
 
 ## License
 
-[AGPL-3.0](LICENSE). Questions or ideas: me@lunateque.com.
+The server is [AGPL-3.0-only](LICENSE). The plugin SDK in `plugin-sdk/` is [MIT](plugin-sdk/LICENSE), so provider
+plugins built on it can use any license. Questions or ideas: me@lunateque.com.

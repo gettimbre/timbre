@@ -6,7 +6,7 @@ name = "timbre-provider-sdk"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"
-license = "AGPL-3.0-only"
+license = "MIT"
 publish = false
 description = "Child-process SDK for out-of-process timbre-provider-v1 music provider plugins"
 
