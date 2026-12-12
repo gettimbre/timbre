@@ -1,0 +1,8 @@
+#EXTM3U
+#EXTINF:86400,
+seg-000.mp3
+#EXTINF:86400,
+seg-001.mp3
+#EXTINF:1,
+seg-002.mp3
+#EXT-X-ENDLIST

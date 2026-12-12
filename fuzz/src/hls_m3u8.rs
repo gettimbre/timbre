@@ -45,9 +45,24 @@ pub fn hls_m3u8(data: &[u8]) {
             "seek actual_start {start_half:?} exceeded target {half:?}"
         );
 
-        let (idx_end, start_end) = seek_segment(&playlist, Duration::from_hours(24));
-        assert_eq!(idx_end, playlist.segments.len() - 1);
-        assert!(start_end <= playlist.total_duration);
+        // A segment may last a full day, so no fixed offset is past the end.
+        let last = playlist.segments.len() - 1;
+        let past_end = playlist
+            .total_duration
+            .saturating_add(Duration::from_secs(1));
+        let mut ends = vec![past_end];
+        // Offset zero means the first segment even when every segment is empty.
+        if !playlist.total_duration.is_zero() {
+            ends.push(playlist.total_duration);
+        }
+        for end in ends {
+            let (idx_end, start_end) = seek_segment(&playlist, end);
+            assert_eq!(
+                idx_end, last,
+                "seek to {end:?} must clamp to the last segment"
+            );
+            assert!(start_end <= playlist.total_duration);
+        }
     }
 
     let _ = hls_parse_allow_live(BASE_MANIFEST, text);
