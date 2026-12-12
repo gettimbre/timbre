@@ -3,10 +3,21 @@
   <img alt="Timbre is your own music server." src="docs/readme/header-light.svg" width="100%">
 </picture>
 
-Timbre is a self-hosted music server written in Rust. It scans the music on your disk or NAS, streams and transcodes
-it, and serves it over the OpenSubsonic API and its own JSON API at `/api/v1`. Out-of-process source plugins add
-remote catalogs next to the local library. Every feature is a module you can remove, and the server keeps running
-without it.
+Timbre is a personal music platform written in Rust: one server for your local library and for remote catalogs, served
+over post-quantum TLS 1.3 through the OpenSubsonic API and its own JSON API at `/api/v1`.
+
+- **Local library.** Lossless and lossy files on disk or a NAS: tags, search, browsing, byte-range streaming and
+  pure-Rust transcoding to Opus, MP3 and AAC.
+- **Source plugins.** Remote catalogs run as separate processes over a framed stdio protocol, each pinned by the
+  SHA-256 of its binary. The [plugin SDK](plugin-sdk) is MIT.
+- **Cross-source fallback.** A remote track its source refuses plays from the local library or another source under
+  the same id.
+- **Networking.** Outbound HTTP/2 and keep-alive pooling with connect and TLS failover; artwork bursts wait in a
+  bounded queue.
+- **Post-quantum TLS 1.3.** `X25519MLKEM768` hybrid key exchange first, 256-bit suites first.
+- **Removable modules.** Every feature is a module; the server builds and runs without any one of them.
+
+A native GPU desktop client built on gpui is developed in a separate repository.
 
 The first release is [v0.1.0](https://github.com/gettimbre/timbre/releases/tag/v0.1.0). Interfaces may still change
 before 1.0.
