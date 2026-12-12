@@ -8,7 +8,8 @@ it, and serves it over the OpenSubsonic API and its own JSON API at `/api/v1`. O
 remote catalogs next to the local library. Every feature is a module you can remove, and the server keeps running
 without it.
 
-Interfaces may still change.
+The first release is [v0.1.0](https://github.com/gettimbre/timbre/releases/tag/v0.1.0). Interfaces may still change
+before 1.0.
 
 ## Architecture
 
@@ -212,8 +213,8 @@ Built-in HTTPS is TLS 1.3 with hybrid post-quantum key exchange. `X25519MLKEM768
 `secp256r1MLKEM768` where the provider has it.
 
 - `pq_kx = "prefer"` (default) keeps classical groups after the hybrid ones, and a client that offers a hybrid
-  group anywhere in its list negotiates it even when it lists a classical group first. `pq_kx = "require"` offers hybrid groups only and needs
-  `min_version = "1.3"`.
+  group anywhere in its list negotiates it even when it lists a classical group first. `pq_kx = "require"` offers
+  hybrid groups only and needs `min_version = "1.3"`.
 - 256-bit suites come first: `TLS13_AES_256_GCM_SHA384`, then `TLS13_CHACHA20_POLY1305_SHA256`, then
   `TLS13_AES_128_GCM_SHA256`. On CPUs without hardware AES, ChaCha20-Poly1305 moves to the front.
   `min_version = "1.2"` adds ECDHE AEAD suites in the same order.
@@ -228,7 +229,8 @@ Built-in HTTPS is TLS 1.3 with hybrid post-quantum key exchange. `X25519MLKEM768
 
 `just setup` once per clone (hooks and pinned tools), then `just ci` runs every check CI runs: format, clippy, the
 workspace invariants, dependency and license policy, tests, the fuzz corpus replay, removability and docs.
-Contributors and coding agents start at [AGENTS.md](AGENTS.md).
+Dev and test builds keep line tables for workspace crates and no debug info for dependencies, which keeps `target/`
+small; backtraces still name workspace lines. Contributors and coding agents start at [AGENTS.md](AGENTS.md).
 
 ## License
 

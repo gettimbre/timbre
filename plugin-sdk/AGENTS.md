@@ -6,6 +6,9 @@ Standalone child-process SDK (`timbre-provider-sdk`) and runnable test fixture
 (`provider-fixture`) for out-of-process `timbre-provider-v1` music provider
 plugins.
 
+The SDK is MIT-licensed ([LICENSE](LICENSE)) so plugins built on it can use
+any license; the host workspace is AGPL-3.0-only.
+
 This directory is its own Cargo workspace (own `[workspace]`, own `Cargo.lock`,
 own `rust-toolchain.toml`) excluded from the root `timbre` workspace. The host
 workspace enforces `#![forbid(unsafe_code)]`, while child plugins require a

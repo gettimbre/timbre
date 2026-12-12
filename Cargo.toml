@@ -13,7 +13,6 @@ edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
 repository = "https://github.com/gettimbre/timbre"
-homepage = "https://github.com/gettimbre/timbre"
 publish = false
 
 [workspace.dependencies]
