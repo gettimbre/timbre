@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 publish = false
+repository = "https://github.com/gettimbre/timbre"
+homepage = "https://github.com/gettimbre/timbre/tree/main/plugin-sdk"
 description = "Child-process SDK for out-of-process timbre-provider-v1 music provider plugins"
 
 [[bin]]
