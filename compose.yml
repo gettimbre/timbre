@@ -1,0 +1,17 @@
+services:
+  timbre:
+    image: ghcr.io/gettimbre/timbre:latest
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    volumes:
+      - ${MUSIC_DIR:-/srv/music}:/srv/music:ro
+      - timbre-data:/var/lib/timbre
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  timbre-data:

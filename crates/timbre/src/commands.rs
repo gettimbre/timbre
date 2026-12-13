@@ -6,6 +6,7 @@
 
 use crate::db;
 use crate::failures::TimbreFailure;
+use crate::health;
 use crate::init;
 use crate::log_events::{DATABASE_FAILED, STARTED};
 use std::io::Write;
@@ -28,6 +29,11 @@ pub(crate) fn register(registry: &mut Registry) -> Fallible {
         "init",
         "write a starter config, data directory and optional admin user",
         init::run,
+    )?;
+    registry.command(
+        "health",
+        "probe a running server over HTTP: health [<host:port>], exit 0 when it answers",
+        health::run,
     )?;
     registry.command("help", "show this list", help)?;
     registry.command(
@@ -259,6 +265,7 @@ mod tests {
         for name in [
             "serve",
             "init",
+            "health",
             "help",
             "db",
             "db check",

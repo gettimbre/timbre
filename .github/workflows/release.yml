@@ -2,15 +2,23 @@ name: release
 on:
   push:
     tags: ["v*"]
-  # From a branch this is a dry run: the archives become workflow artifacts
-  # and no release is touched. From a tag it publishes like a tag push.
+  # Without `tag` this is a dry run: the archives become workflow artifacts,
+  # the image is built and discarded, nothing is pushed. With `tag` it builds
+  # that tag and pushes its container image; the release and its checksums
+  # stay as published.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish the container image for, e.g. v0.1.1"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
   build:
@@ -20,9 +28,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Linux builds run in the Rust image the Dockerfile pins (Debian 12),
+          # so the binaries need no newer glibc than that.
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             ext: tar.gz
+            container: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            ext: tar.gz
+            container: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             ext: zip
@@ -33,25 +48,46 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Check the tag input
+        if: inputs.tag != ''
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag must look like vX.Y.Z: $TAG" >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Install Rust
+        if: ${{ !matrix.container }}
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - name: Name the build
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            label="$GITHUB_REF_NAME"
+          if [ -n "$TAG" ]; then
+            label="$TAG"
           else
-            label="dev-${GITHUB_SHA:0:7}"
+            label="dev-$(git rev-parse --short=7 HEAD)"
           fi
           echo "ARCHIVE=timbre-$label-${{ matrix.target }}.${{ matrix.ext }}" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --bin timbre --target ${{ matrix.target }}
+      - name: Build
+        run: |
+          build="cargo build --release --locked --bin timbre --target ${{ matrix.target }}"
+          if [ "${{ matrix.container }}" = true ]; then
+            image=$(sed -n 's/^ARG RUST_IMAGE=//p' Dockerfile)
+            [ -n "$image" ] || { echo "no RUST_IMAGE in the Dockerfile" >&2; exit 1; }
+            toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+            docker run --rm -v "$PWD:/src" -w /src -e CARGO_TERM_COLOR \
+              -e RUSTUP_TOOLCHAIN="$toolchain" "$image" $build
+          else
+            $build
+          fi
       - name: Check the version against the tag
         run: |
           bin="target/${{ matrix.target }}/release/timbre"
           reported=$("$bin" --version | tr -d '\r')
           echo "$reported"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$reported" != "timbre ${GITHUB_REF_NAME#v}" ]; then
-            echo "tag $GITHUB_REF_NAME does not match '$reported'" >&2
+          if [ -n "$TAG" ] && [ "$reported" != "timbre ${TAG#v}" ]; then
+            echo "tag $TAG does not match '$reported'" >&2
             exit 1
           fi
       - name: Package
@@ -96,10 +132,125 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" timbre-* SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" timbre-* SHA256SUMS.txt --verify-tag --title "Timbre $TAG" --notes ""
           fi
+
+  image:
+    name: container image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # The Dockerfile comes from the workflow's own commit, the binaries
+      # from the build of the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: archives
+          pattern: timbre-*-linux-gnu.tar.gz
+          merge-multiple: true
+      - name: Unpack the Linux binaries
+        run: |
+          for pair in x86_64:amd64 aarch64:arm64; do
+            mkdir -p "dist/${pair#*:}"
+            tar -xzf archives/timbre-*-"${pair%%:*}"-unknown-linux-gnu.tar.gz -C "dist/${pair#*:}" timbre
+          done
+      - name: Name the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [ -z "$TAG" ]; then
+            echo "TAGS=$image:dev" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          tags="$image:$TAG"
+          # An older tag published by hand must not move `latest` backwards.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [ "${{ github.ref_type }}" = tag ] || [ "$latest" = "$TAG" ]; then
+            tags="$tags,$image:latest"
+          fi
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.TAG != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: release
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.TAG != '' }}
+          tags: ${{ env.TAGS }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.version=${{ env.TAG || 'dev' }}
+            org.opencontainers.image.description=Post-quantum personal music server
+
+  bump:
+    name: tap and bucket
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+    steps:
+      - if: env.TAP_TOKEN == ''
+        run: echo "::notice::TAP_GITHUB_TOKEN is not set; the tap and the bucket keep their versions"
+      - name: Point the formula and the manifest at this release
+        if: env.TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*-*) echo "::notice::$TAG is a pre-release; nothing to bump"; exit 0 ;;
+          esac
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt
+          owner=${GITHUB_REPOSITORY%%/*}
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git clone -q "https://x-access-token:$TAP_TOKEN@github.com/$owner/homebrew-tap" tap
+          git clone -q "https://x-access-token:$TAP_TOKEN@github.com/$owner/scoop-bucket" bucket
+
+          # Each url line names an archive; the sha256 line after it gets
+          # that archive's sum. The formula keeps its own layout.
+          awk -v tag="$TAG" '
+            BEGIN { while ((getline line < "SHA256SUMS.txt") > 0) { split(line, f, /[ *]+/); sum[f[2]] = f[1] } }
+            /^ *url "/ {
+              sub(/download\/v[^\/]+\/timbre-v[^-]+-/, "download/" tag "/timbre-" tag "-")
+              match($0, /timbre-v[^"]*\.tar\.gz/)
+              name = substr($0, RSTART, RLENGTH)
+              if (!(name in sum)) { print "no checksum for " name > "/dev/stderr"; exit 1 }
+            }
+            /^ *sha256 "/ && name != "" { sub(/"[0-9a-f]+"/, "\"" sum[name] "\""); name = "" }
+            { print }
+          ' tap/Formula/timbre.rb > timbre.rb
+          mv timbre.rb tap/Formula/timbre.rb
+
+          zip="timbre-$TAG-x86_64-pc-windows-msvc.zip"
+          hash=$(awk -v f="$zip" '$2 == f || $2 == "*" f { print $1 }' SHA256SUMS.txt)
+          [ -n "$hash" ] || { echo "no checksum for $zip" >&2; exit 1; }
+          jq --indent 4 --arg v "${TAG#v}" --arg h "$hash" \
+            --arg u "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$zip" \
+            '.version = $v | .architecture."64bit".url = $u | .architecture."64bit".hash = $h' \
+            bucket/bucket/timbre.json > timbre.json
+          mv timbre.json bucket/bucket/timbre.json
+
+          for repo in tap bucket; do
+            if git -C "$repo" diff --quiet; then
+              echo "$repo already at $TAG"
+            else
+              git -C "$repo" commit -qam "timbre $TAG"
+              git -C "$repo" push -q
+            fi
+          done

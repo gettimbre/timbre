@@ -4,13 +4,14 @@
 //! Every command shares one startup: config (argument, `TIMBRE_CONFIG`,
 //! `./timbre.toml`), log filter (`TIMBRE_LOG` wins over `[log].filter`), the
 //! registry with every module and the binary's own built-in commands
-//! (`commands.rs`: `serve`, `help`, `db ...`), and the kernel. `serve` runs
+//! (`commands.rs`: `serve`, `health`, `help`, `db ...`), and the kernel. `serve` runs
 //! on tokio; CLI commands on the kernel's `ThreadRuntime`. Commands that
 //! need the database share lazy open and migration; help never opens it.
 
 mod commands;
 mod db;
 mod failures;
+mod health;
 mod init;
 mod log_events;
 mod modules;

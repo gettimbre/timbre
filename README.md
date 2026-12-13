@@ -11,7 +11,7 @@ a track, and serves a native GPU desktop client over TLS 1.3 with `X25519MLKEM76
   <img alt="Timbre desktop client: settings" src="docs/assets/timbre_05_settings_framed.png" width="49%">
 </p>
 
-The first release is [v0.1.0](https://github.com/gettimbre/timbre/releases/tag/v0.1.0). Interfaces may still change
+The current release is [v0.1.1](https://github.com/gettimbre/timbre/releases/tag/v0.1.1). Interfaces may still change
 before 1.0.
 
 | Repository | What it is | License |
@@ -134,6 +134,15 @@ installs to `~/.local/bin` (`TIMBRE_INSTALL_DIR` overrides it), the PowerShell o
 added to the user `PATH`; `TIMBRE_VERSION=vX.Y.Z` pins a release. Archives are also on the
 [releases page](https://github.com/gettimbre/timbre/releases).
 
+Package managers:
+
+```sh
+brew install gettimbre/tap/timbre
+scoop bucket add gettimbre https://github.com/gettimbre/scoop-bucket && scoop install timbre
+```
+
+Then:
+
 ```sh
 timbre init --music /srv/music --tls self-signed --admin admin --device phone
 timbre --config timbre.toml scan
@@ -144,6 +153,32 @@ timbre --config timbre.toml serve
 `--device`, the first admin user and device key. A hardened systemd unit is in
 [docs/timbre.service](docs/timbre.service). Contributors start at [AGENTS.md](AGENTS.md); `just ci` runs every check
 CI runs.
+
+### Docker
+
+Images for `linux/amd64` and `linux/arm64` run as UID 10001 with no shell inside. The music is mounted read-only at
+`/srv/music`; the database and keys live in the `/var/lib/timbre` volume.
+
+```sh
+docker run -d --name timbre -p 4533:4533 \
+  -v /srv/music:/srv/music:ro -v timbre-data:/var/lib/timbre \
+  ghcr.io/gettimbre/timbre
+docker exec timbre timbre user add admin --admin
+docker exec timbre timbre device issue admin phone
+```
+
+Or with [compose.yml](compose.yml), which adds a read-only root filesystem and drops all capabilities:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/gettimbre/timbre/main/compose.yml
+MUSIC_DIR=/srv/music docker compose up -d
+```
+
+No config file is needed: the image sets `[server]`, `[http]` and `[library]` through `TIMBRE_*` variables, and the
+library is scanned on start. It serves plain HTTP for a reverse proxy; for the server's own TLS 1.3 add
+`-e TIMBRE_TLS__ENABLED=true -e TIMBRE_TLS__MODE=self_signed` (or `acme` with `TIMBRE_TLS__DOMAINS`). A
+`timbre.toml` placed in the volume is read too; the image's variables still win over it. `timbre health` is the
+image's health check.
 
 ### Build from source
 

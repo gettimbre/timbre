@@ -37,5 +37,8 @@ pub(crate) const DATA_DIR_PERMISSIVE: LogEvent = LogEvent::new("timbre.data_dir_
 pub(crate) const COMMAND_FAILED: LogEvent = LogEvent::new("timbre.command_failed");
 /// The command line itself is unusable: `reason` says why, exit is 2.
 pub(crate) const USAGE: LogEvent = LogEvent::new("timbre.usage");
+/// `timbre health` got no usable answer from `address`; `reason` says what
+/// went wrong and the exit is 1.
+pub(crate) const HEALTH_FAILED: LogEvent = LogEvent::new("timbre.health_failed");
 /// `timbre db check` found corruption or could not finish.
 pub(crate) const DB_CHECK: LogEvent = LogEvent::new("timbre.db_check");

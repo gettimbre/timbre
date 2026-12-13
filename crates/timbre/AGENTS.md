@@ -15,10 +15,10 @@ opens the database (a file owned by another user is refused by
 `Started` is published; when `[tls].enabled = true`, `serve` prepares built-in
 post-quantum HTTPS via `timbre-edge-tls` before `Started`, spawns any reload /
 ACME background tasks, and hands the `TransportAcceptor` to `edge/http`. Every
-other command but `help` and `init` opens and migrates the same database on
+other command but `help`, `health` and `init` opens and migrates the same database on
 first use and shares the connection for the rest of the run. Built-in commands
-(`serve`, `init`, `help`, `db check`, `db backup`, `db prune`, and the bare `db`
-catch-all) are registered into the kernel
+(`serve`, `init`, `health`, `help`, `db check`, `db backup`, `db prune`, and the
+bare `db` catch-all) are registered into the kernel
 command table through `Registry::command` before `finish`, and dispatch
 consults `Kernel::find_command` only: a module that registers e.g.
 `db vacuum` coexists with them, a module that registers `db check` fails
@@ -77,6 +77,9 @@ Publishes `signals::Started` and `signals::ServerDrained`.
 - `timbre.command_failed` (error): a command failed with a failure nobody
   logged yet; `code`, `message`.
 - `timbre.usage` (error): the command line is unusable; `reason`. Exit 2.
+- `timbre.health_failed` (error): `timbre health` got no answer below 500
+  from the listener (with TLS on, no accepted connection); `address`,
+  `reason`. Exit 1.
 - `timbre.db_check` (error): the integrity check failed; `ok=false` and the
   check's `code`. Successful `db` results go to stdout outside the log filter.
 
