@@ -252,3 +252,36 @@ fn a_track_leaving_its_album_shrinks_that_album_in_the_same_pass() {
         vec![("Moved".to_owned(), 1), ("Shared".to_owned(), 1)]
     );
 }
+
+#[test]
+fn empty_search_skips_a_track_that_has_no_album_yet() {
+    let fixture = Fixture::new(&["music"]);
+    fixture.flac("1.flac", &[("TITLE", "grouped")]);
+    fixture.flac("2.flac", &[("TITLE", "pending")]);
+    fixture.scan(false);
+    // An import commits its tracks before the album pass assigns them.
+    fixture.execute("UPDATE library_tracks SET album_id=NULL WHERE title='pending'");
+    let ctx = fixture.ctx();
+    let result = Fixture::catalog(&ctx)
+        .search(
+            &ctx,
+            "",
+            SearchWindows {
+                tracks: SearchWindow {
+                    count: 10,
+                    offset: 0,
+                },
+                ..SearchWindows::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result
+            .tracks
+            .items
+            .iter()
+            .map(|track| track.title.as_str())
+            .collect::<Vec<_>>(),
+        ["grouped"]
+    );
+}

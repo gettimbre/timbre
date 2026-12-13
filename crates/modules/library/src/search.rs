@@ -159,23 +159,28 @@ fn matching<T>(
     if window.count() == 0 || matches!(pattern, Pattern::None) {
         return Ok(window.page(Vec::new()));
     }
-    let table = match kind {
-        "artist" => "library_artists",
-        "album" => "library_albums",
-        _ => "library_tracks",
+    // A track the album pass has not reached yet cannot be shown.
+    let (table, grouped) = match kind {
+        "artist" => ("library_artists", ""),
+        "album" => ("library_albums", ""),
+        _ => ("library_tracks", " AND t.album_id IS NOT NULL"),
     };
     let exact = match pattern {
         Pattern::All | Pattern::None => all(
             sql,
-            &format!("SELECT id FROM {table} ORDER BY order_name,id LIMIT ?1 OFFSET ?2"),
+            &format!(
+                "SELECT t.id FROM {table} t WHERE 1{grouped} ORDER BY t.order_name,t.id LIMIT ?1 OFFSET ?2"
+            ),
             params![window.limit(), window.skip()],
             |row| row.get(0),
         )?,
-        Pattern::Prefix(query) => fts(sql, table, "library_fts", kind, query, window)?,
-        Pattern::Trigram(query) => fts(sql, table, "library_trigram", kind, query, window)?,
+        Pattern::Prefix(query) => fts(sql, table, grouped, "library_fts", kind, query, window)?,
+        Pattern::Trigram(query) => {
+            fts(sql, table, grouped, "library_trigram", kind, query, window)?
+        }
         Pattern::Substring(query) => {
             let statement = format!(
-                "SELECT t.id FROM library_fts f JOIN {table} t ON t.id=f.entity WHERE f.kind=?1 AND (instr(f.name,?2)>0 OR instr(f.artist,?2)>0 OR instr(f.album,?2)>0) ORDER BY t.order_name,t.id LIMIT ?3 OFFSET ?4"
+                "SELECT t.id FROM library_fts f JOIN {table} t ON t.id=f.entity WHERE f.kind=?1 AND (instr(f.name,?2)>0 OR instr(f.artist,?2)>0 OR instr(f.album,?2)>0){grouped} ORDER BY t.order_name,t.id LIMIT ?3 OFFSET ?4"
             );
             all(
                 sql,
@@ -191,13 +196,14 @@ fn matching<T>(
 fn fts(
     sql: &Connection,
     table: &str,
+    grouped: &str,
     index: &str,
     kind: &str,
     query: &str,
     window: Window,
 ) -> Fallible<Vec<i64>> {
     let statement = format!(
-        "SELECT t.id FROM {index} f JOIN {table} t ON t.id=f.entity WHERE {index} MATCH ?1 AND f.kind=?2 ORDER BY t.order_name,t.id LIMIT ?3 OFFSET ?4"
+        "SELECT t.id FROM {index} f JOIN {table} t ON t.id=f.entity WHERE {index} MATCH ?1 AND f.kind=?2{grouped} ORDER BY t.order_name,t.id LIMIT ?3 OFFSET ?4"
     );
     all(
         sql,
