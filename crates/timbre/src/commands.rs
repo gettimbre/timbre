@@ -8,6 +8,7 @@ use crate::db;
 use crate::failures::TimbreFailure;
 use crate::init;
 use crate::log_events::{DATABASE_FAILED, STARTED};
+use std::io::Write;
 use std::sync::Arc;
 use timbre_edge_sqlite::{Database, SharedDatabase};
 use timbre_kernel::signals::Started;
@@ -46,6 +47,26 @@ pub(crate) fn register(registry: &mut Registry) -> Fallible {
         db_prune,
     )?;
     Ok(())
+}
+
+/// `timbre --version` (or `-V`) as the only argument: the version line on
+/// stdout. Answered before any config is read, so an installer can run it
+/// from any directory.
+pub(crate) fn version_flag() -> Option<std::process::ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    let (Some(first), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    if first != "--version" && first != "-V" {
+        return None;
+    }
+    let mut stdout = std::io::stdout().lock();
+    let written = writeln!(stdout, "timbre {}", env!("CARGO_PKG_VERSION"));
+    Some(if written.is_ok() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
 }
 
 /// What a dispatched command's outcome means for the process exit; `main`
@@ -187,7 +208,7 @@ fn db_prune(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
 /// command's own output never depends on the log filter.
 fn help_list(ctx: &Ctx, kernel: &Kernel) -> Fallible {
     ctx.say(format_args!(
-        "usage: timbre [--config <path>] <command> [args]"
+        "usage: timbre [--config <path>] <command> [args] | timbre --version"
     ))?;
     for command in kernel.commands() {
         ctx.say(format_args!("  {:18} {}", command.name, command.help))?;

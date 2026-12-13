@@ -54,6 +54,9 @@ fn parse_cli_args() -> Result<(Option<PathBuf>, Vec<String>), &'static str> {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = commands::version_flag() {
+        return code;
+    }
     let (config_path, args) = match parse_cli_args() {
         Ok(parsed) => parsed,
         Err(reason) => return fatal_usage(reason),

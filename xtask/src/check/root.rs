@@ -22,6 +22,8 @@ const ALLOWED: &[&str] = &[
     "deps.allow",
     "docs",
     "fuzz",
+    "install.ps1",
+    "install.sh",
     "justfile",
     "plugin-sdk",
     "rust-toolchain.toml",

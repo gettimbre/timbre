@@ -119,19 +119,40 @@ turns it off.
 
 ## Quickstart
 
-Rust 1.100 (pinned in `rust-toolchain.toml`) and a C compiler for the bundled SQLite.
+Prebuilt binaries for Linux x86_64, macOS arm64 and Windows x64:
 
 ```sh
-cargo build --release
-./target/release/timbre init --music /srv/music --tls self-signed --admin admin --device phone
-./target/release/timbre --config timbre.toml scan
-./target/release/timbre --config timbre.toml serve
+curl -fsSL https://raw.githubusercontent.com/gettimbre/timbre/main/install.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/gettimbre/timbre/main/install.ps1 | iex
+```
+
+Both installers check the archive against the release's `SHA256SUMS.txt` and stop on a mismatch. The shell script
+installs to `~/.local/bin` (`TIMBRE_INSTALL_DIR` overrides it), the PowerShell one to `%LOCALAPPDATA%\timbre\bin`,
+added to the user `PATH`; `TIMBRE_VERSION=vX.Y.Z` pins a release. Archives are also on the
+[releases page](https://github.com/gettimbre/timbre/releases).
+
+```sh
+timbre init --music /srv/music --tls self-signed --admin admin --device phone
+timbre --config timbre.toml scan
+timbre --config timbre.toml serve
 ```
 
 `timbre init` writes a starter `timbre.toml`, creates an owner-only data directory and, with `--admin` and
 `--device`, the first admin user and device key. A hardened systemd unit is in
 [docs/timbre.service](docs/timbre.service). Contributors start at [AGENTS.md](AGENTS.md); `just ci` runs every check
 CI runs.
+
+### Build from source
+
+Rust 1.100 (pinned in `rust-toolchain.toml`) and a C compiler for the bundled SQLite.
+
+```sh
+cargo build --release --locked
+./target/release/timbre --version
+```
 
 ## Configuration
 
