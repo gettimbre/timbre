@@ -11,8 +11,10 @@ a track, and serves a native GPU desktop client over TLS 1.3 with `X25519MLKEM76
   <img alt="Timbre desktop client: settings" src="docs/assets/timbre_05_settings_framed.png" width="49%">
 </p>
 
-The current release is [v0.1.2](https://github.com/gettimbre/timbre/releases/tag/v0.1.2). Interfaces may still change
-before 1.0.
+Website: [timbre.page](https://timbre.page). The current release is
+[v0.1.2](https://github.com/gettimbre/timbre/releases/tag/v0.1.2), also available as the container image
+`ghcr.io/gettimbre/timbre`, from the [Homebrew tap](https://github.com/gettimbre/homebrew-tap) and from the
+[Scoop bucket](https://github.com/gettimbre/scoop-bucket). Interfaces may still change before 1.0.
 
 | Repository | What it is | License |
 | :--- | :--- | :--- |
