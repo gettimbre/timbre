@@ -358,8 +358,9 @@ fn readers_wanted() -> usize {
 }
 
 /// Arm one connection with the statement watchdog: a `SQLITE_TRACE_STMT`
-/// callback records the deadline at the start of every statement, and a
-/// progress callback interrupts the VM once that deadline has passed. The
+/// callback records the deadline at the start of every statement, the
+/// statement's end clears it, and a progress callback interrupts the VM
+/// once a recorded deadline has passed. The
 /// deadline slot is per connection: SQLite invokes both callbacks on the
 /// thread running the statement, and a connection serves one thread at a
 /// time, so no lock is needed but a `Mutex` keeps the closure `Send`.
@@ -367,11 +368,16 @@ fn arm_watchdog(connection: &mut Connection, limit: Duration) -> rusqlite::Resul
     let deadline = Arc::new(Mutex::new(None::<Instant>));
     let armed = Arc::clone(&deadline);
     connection.trace_v2(
-        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT
+            | rusqlite::trace::TraceEventCodes::SQLITE_TRACE_PROFILE,
         Some(move |event: rusqlite::trace::TraceEvent<'_>| {
-            if matches!(event, rusqlite::trace::TraceEvent::Stmt(..)) {
-                let mut slot = armed.lock().unwrap_or_else(PoisonError::into_inner);
-                *slot = Some(Instant::now() + limit);
+            let mut slot = armed.lock().unwrap_or_else(PoisonError::into_inner);
+            match event {
+                rusqlite::trace::TraceEvent::Stmt(..) => *slot = Some(Instant::now() + limit),
+                // Left set, it would fire inside the next prepare on this
+                // connection, which can run past one check interval.
+                rusqlite::trace::TraceEvent::Profile(..) => *slot = None,
+                _ => {}
             }
         }),
     )?;
@@ -382,10 +388,6 @@ fn arm_watchdog(connection: &mut Connection, limit: Duration) -> rusqlite::Resul
             let mut slot = armed.lock().unwrap_or_else(PoisonError::into_inner);
             let expired = slot.is_some_and(|deadline| Instant::now() >= deadline);
             if expired {
-                // Consume the deadline: SQLite also calls the progress
-                // handler outside a statement, where a passed one left set
-                // would interrupt the *next* statement before its `OP_Init`
-                // trace can arm a fresh deadline.
                 *slot = None;
             }
             expired

@@ -111,6 +111,35 @@ fn a_long_statement_is_interrupted_by_the_watchdog() {
     let _ = std::fs::remove_dir_all(path.parent().expect("the scratch dir"));
 }
 
+#[test]
+fn an_idle_reader_serves_its_first_query_after_the_statement_cap() {
+    let path = scratch("idle-reader");
+    let limit = std::time::Duration::from_millis(300);
+    // A schema the size of a real one: loading it on a reader's first query
+    // takes well over one watchdog check interval.
+    let schema = Database::open_with(&path, limit, 1).expect("opens");
+    let tables = (0..60)
+        .map(|n| format!("CREATE TABLE t{n} (id INTEGER PRIMARY KEY, a TEXT, b TEXT UNIQUE); CREATE INDEX t{n}_a ON t{n}(a);"))
+        .collect::<Vec<_>>()
+        .concat();
+    schema
+        .write(|connection| batch(connection, &tables))
+        .expect("the schema is created");
+    drop(schema);
+    let database = Database::open_with(&path, limit, 1).expect("reopens");
+    std::thread::sleep(limit * 2);
+    let rows = database
+        .read(|connection| {
+            connection
+                .query_row("SELECT count(*) FROM t0", [], |row| row.get::<_, i64>(0))
+                .map_err(crate::failures::query_error)
+        })
+        .expect("a quick query on an idle reader is not a timeout");
+    assert_eq!(rows, 0);
+    drop(database);
+    let _ = std::fs::remove_dir_all(path.parent().expect("the scratch dir"));
+}
+
 /// The data directory may be an operator-made directory with a loose mode,
 /// and the sidecars appear only on the first write: the database and both
 /// of them must still be unreadable to other local users.
