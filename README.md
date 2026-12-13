@@ -1,26 +1,24 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/header-dark.svg">
-  <img alt="Timbre is your own music server." src="docs/readme/header-light.svg" width="100%">
-</picture>
+# Timbre
 
-Timbre is a personal music platform written in Rust: one server for your local library and for remote catalogs, served
-over post-quantum TLS 1.3 through the OpenSubsonic API and its own JSON API at `/api/v1`.
+Timbre is a unified, post-quantum-encrypted personal music platform written in Rust. One server streams a local
+lossless library and remote catalogs from out-of-process source plugins, falls back across sources when one refuses
+a track, and serves a native GPU desktop client over TLS 1.3 with `X25519MLKEM768`.
 
-- **Local library.** Lossless and lossy files on disk or a NAS: tags, search, browsing, byte-range streaming and
-  pure-Rust transcoding to Opus, MP3 and AAC.
-- **Source plugins.** Remote catalogs run as separate processes over a framed stdio protocol, each pinned by the
-  SHA-256 of its binary. The [plugin SDK](plugin-sdk) is MIT.
-- **Cross-source fallback.** A remote track its source refuses plays from the local library or another source under
-  the same id.
-- **Networking.** Outbound HTTP/2 and keep-alive pooling with connect and TLS failover; artwork bursts wait in a
-  bounded queue.
-- **Post-quantum TLS 1.3.** `X25519MLKEM768` hybrid key exchange first, 256-bit suites first.
-- **Removable modules.** Every feature is a module; the server builds and runs without any one of them.
+<img alt="Timbre desktop client: album grid" src="docs/assets/timbre_01_albums_framed.png" width="100%">
 
-A native GPU desktop client built on gpui is developed in a separate repository.
+<p>
+  <img alt="Timbre desktop client: album page" src="docs/assets/timbre_03_album_detail_framed.png" width="49%">
+  <img alt="Timbre desktop client: settings" src="docs/assets/timbre_05_settings_framed.png" width="49%">
+</p>
 
 The first release is [v0.1.0](https://github.com/gettimbre/timbre/releases/tag/v0.1.0). Interfaces may still change
 before 1.0.
+
+| Repository | What it is | License |
+| :--- | :--- | :--- |
+| [gettimbre/timbre](https://github.com/gettimbre/timbre) | The server: library, streaming, sources, OpenSubsonic and `/api/v1` | AGPL-3.0-only |
+| [plugin-sdk](plugin-sdk) (this repository) | SDK, fixture plugin and conformance checker for source plugins | MIT |
+| [gettimbre/timbre-client](https://github.com/gettimbre/timbre-client) | Native GPU desktop client built on GPUI | MIT |
 
 ## Architecture
 
@@ -33,18 +31,12 @@ before 1.0.
                  crates/kernel  (registry, ports, signals, Ctx, logs, failures)
 ```
 
-- **Kernel** (`crates/kernel`). Std only. Defines the registry, the ports and signals modules talk through, the
-  explicit `Ctx` that carries the request id, and the primitives shared by everything else (`Fallible`, `Secret`,
-  `Permits`).
-- **Edge crates** (`crates/edge/<name>`). The only place external crates are allowed, and each one is listed with a
-  reason in [`deps.allow`](deps.allow): HTTP serving, TLS, SQLite, tag reading, codecs, the outbound fetcher, the
-  plugin protocol, config parsing, crypto.
-- **Modules** (`crates/modules/<id>`). Features. A module depends on the kernel and edge crates, never on another
-  module, and registers itself with `registry.module("<id>", register)`.
-- **Binary** (`crates/timbre`). Loads the config, registers the modules and runs a command.
+The dependency graph is a star around the kernel. The kernel and the modules build on std alone; external crates live
+only in edge crates, each listed with a reason in [`deps.allow`](deps.allow). A module depends on the kernel and edge
+crates, never on another module, and talks to the rest through kernel ports and signals.
 
-The dependency graph is a star around the kernel. A module can be removed with one command, and `just ci` builds the
-server with each module left out (`cargo xtask removability`).
+Every feature is a removable module. `just ci` builds the server with each module left out
+(`cargo xtask removability`), and adding or removing one is a single command:
 
 ```sh
 cargo xtask module new radio      # creates crates/modules/radio and wires it in
@@ -52,14 +44,11 @@ cargo xtask module remove radio   # takes it out again
 ```
 
 Everything observable is a typed log event (`<module>.<name>`, typed fields, secrets wrapped in `Secret<T>`), and
-every error is a hand-written enum with a stable code (`<module>.<name>`), an HTTP status and a user-safe message.
-`cargo xtask check` fails the build when a code, event, permission or scheme name is declared twice or carries the
-wrong module prefix.
+every error is a hand-written enum with a stable code, an HTTP status and a user-safe message. `cargo xtask check`
+fails the build when a code, event, permission or scheme name is declared twice or carries the wrong module prefix.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/bank-dark.svg">
-  <img alt="Timbre's modules as a bank of keys; lit keys are built." src="docs/readme/bank-light.svg" width="100%">
-</picture>
+<details>
+<summary>Modules</summary>
 
 | Module | What it does |
 | :--- | :--- |
@@ -80,6 +69,54 @@ wrong module prefix.
 | `radio` | Internet radio stations with one shared upstream per station |
 | `hello` | A minimal example module |
 
+</details>
+
+## Post-quantum security and networking
+
+Built-in HTTPS is TLS 1.3 by default, with hybrid post-quantum key exchange: `X25519MLKEM768` is always offered first, followed
+by `secp256r1MLKEM768` where the crypto provider has it. 256-bit suites come first (`TLS13_AES_256_GCM_SHA384`, then
+`TLS13_CHACHA20_POLY1305_SHA256`); on CPUs without hardware AES, ChaCha20-Poly1305 moves to the front.
+
+- `pq_kx = "prefer"` (default) keeps classical groups after the hybrid ones, and a client that offers a hybrid group
+  anywhere in its list negotiates it even when it lists a classical group first.
+- `pq_kx = "require"` offers hybrid groups only and needs `min_version = "1.3"`.
+- Certificates come from PEM files reloaded on an interval, ACME (RFC 8555, `tls-alpn-01` or `http-01`), or a
+  persisted self-signed ECDSA P-256 certificate.
+
+The desktop client accepts only TLS 1.3 with `X25519MLKEM768`, so a client-server session never falls back to a
+classical key exchange.
+
+**Inbound.** One listener serves HTTP/1.1 and HTTP/2 (selected by ALPN), with per-client connection limits, header,
+body, handler and send-stall timeouts, and TCP keep-alive probes on every accepted socket.
+
+**Outbound.** Plugins, artwork and radio go through one DNS-pinned, SSRF-guarded fetcher: HTTPS only by default, host
+and port allowlists, every non-global address refused, all checks repeated on each of at most 5 redirects.
+Connections are pooled process-wide; TLS offers `h2` first, so one HTTP/2 connection carries concurrent requests, and
+idle connections close after 60 s. Each connect and handshake gets a 4 s attempt before failing over to the next
+pinned address.
+
+**Artwork queue.** Artwork endpoints run at most 8 operations at once. Up to 64 more requests wait in arrival order
+for at most 10 s each; only a request that finds the queue full or times out gets `503`.
+
+## Out-of-process sources and playback fallback
+
+A source is a separate program that speaks the framed `timbre-provider-v1` protocol over stdio, pinned by the SHA-256
+of its binary. A crashed plugin never takes the server down, and a plugin is updated without rebuilding `timbre`.
+Plugins declare their capabilities and settings in the handshake; the server offers only what a plugin declares, and
+admins change settings at runtime through `/api/v1/providers`, which restarts only that plugin. Linked accounts and
+plugin settings are sealed in SQLite with XChaCha20-Poly1305, each ciphertext bound to its row.
+
+When a remote track's own source refuses it before any audio is sent, the server plays the same recording from
+somewhere else under the original id:
+
+1. The local library: an equal ISRC, else a strict title, primary artist and duration match.
+2. Other ready sources, searched concurrently with a 4 s timeout each. The first source in `fallback_order` with a
+   playable copy wins; every candidate is probed before it is chosen.
+
+A found fallback is kept per user and track for 30 minutes, so the decision, `HEAD` and every range request of one
+playback read the same bytes. Responses carry `X-Timbre-Playback-Source`. `[providers] fallback_enabled = false`
+turns it off.
+
 ## Quickstart
 
 Rust 1.100 (pinned in `rust-toolchain.toml`) and a C compiler for the bundled SQLite.
@@ -91,20 +128,17 @@ cargo build --release
 ./target/release/timbre --config timbre.toml serve
 ```
 
-`timbre init` writes a starter `timbre.toml` (`--tls none|self-signed|acme|manual`), creates an owner-only data
-directory and, with `--admin` and `--device`, the first admin user and device key. Other commands: `library explain
-<file>`, `audit --since <date>`, `device update <id> --max-bitrate 96 --format opus`, `db check`, `help`. A hardened
-systemd unit is in [docs/timbre.service](docs/timbre.service).
+`timbre init` writes a starter `timbre.toml`, creates an owner-only data directory and, with `--admin` and
+`--device`, the first admin user and device key. A hardened systemd unit is in
+[docs/timbre.service](docs/timbre.service). Contributors start at [AGENTS.md](AGENTS.md); `just ci` runs every check
+CI runs.
 
 ## Configuration
 
-One TOML file, found as `--config <path>`, then `TIMBRE_CONFIG`, then `./timbre.toml`. Any key can be overridden
-from the environment as `TIMBRE_<SECTION>__<KEY>`; `TIMBRE_LOG` overrides `[log] filter`. Unknown keys are rejected.
+One TOML file, found as `--config <path>`, then `TIMBRE_CONFIG`, then `./timbre.toml`. Any key can be overridden as
+`TIMBRE_<SECTION>__<KEY>`, and unknown keys are rejected.
 
 ```toml
-[server]
-data_dir = "/var/lib/timbre"
-
 [http]
 listen = ["0.0.0.0:4533"]
 
@@ -117,13 +151,13 @@ mode = "acme"
 domains = ["music.example.com"]
 contact = "you@example.com"
 
-[providers]
-fallback_order = ["alpha", "beta"]
-
 [providers.plugins.alpha]
 binary = "/opt/timbre/plugins/provider-alpha"
 sha256 = "<sha-256 of the binary>"
 ```
+
+<details>
+<summary>All sections and main keys</summary>
 
 | Section | Main keys (default) |
 | :--- | :--- |
@@ -142,108 +176,9 @@ sha256 = "<sha-256 of the binary>"
 | `[audit]` | `keep_days` (365), `queue_capacity`, `drain_seconds` |
 | `[activity]`, `[playlists]`, `[entities]`, `[radio]`, `[mirror]` | Per-user caps, retention and intervals; `[mirror] enabled` is false by default |
 
-## Sources
-
-A source is a separate program that speaks the framed `timbre-provider-v1` protocol over stdio, pinned by the SHA-256
-of its binary. A crashed or outdated plugin never takes the server down, and it is updated without rebuilding
-`timbre`. The SDK, a fixture plugin and the `timbre-plugin-conformance` checker are in [plugin-sdk](plugin-sdk).
-
-Plugins declare their capabilities (search, collections, lyrics, album, artist and related pages, stations, library
-writes); the server offers only what a plugin declares and answers `501` otherwise. Remote tracks a user stars,
-queues or adds to a playlist are kept with their last known metadata, so a source going away never empties a
-playlist. When a local file with the same ISRC or recording id is scanned, it takes over playback of the remote track
-under the same id.
-
-**Setup API.** A plugin declares its settings in its handshake. Admins with `providers.manage` manage them at runtime:
-
-```text
-GET    /api/v1/providers                      setup state, declared fields, missing settings, last error
-GET    /api/v1/providers/{id}/config          current settings (secret values are never returned)
-PUT    /api/v1/providers/{id}/config          store settings
-DELETE /api/v1/providers/{id}/config/{key}    remove one setting
-POST   /api/v1/providers/{id}/enabled         turn the plugin on or off
-```
-
-Each change restarts only that plugin and drops its cached locators; the server and the other plugins keep serving.
-Stored values win over `[providers.plugins.<id>.env]`, and the stored switch wins over `enabled` in `timbre.toml`.
-
-**Vault.** Linked accounts and plugin settings are sealed in SQLite with XChaCha20-Poly1305 (256-bit key, 192-bit
-random nonce per seal) under a key file written atomically with mode `0600`. Every ciphertext is bound by
-length-prefixed associated data to its kind, owner, provider, account and version, so a blob cannot be moved to
-another row. Settings leave the process only as the plugin's environment. A lost key file never stops the server:
-the affected accounts report that they need relinking.
-
-A source account that needs linking again answers `409` (`providers.relink_required`, `plugin.relink_required`);
-`401` is kept for Timbre's own authentication, so clients never mistake a signed-out source for a signed-out session.
-
-## Playback fallback
-
-When a remote track's own source refuses it before any audio is sent (preview only, region, rights, DRM, source down,
-a failed connect or stream open), the server plays the same recording from somewhere else under the original id:
-
-1. **The local library first:** an equal ISRC, else a strict title, primary artist and duration match.
-2. **Then other ready sources,** searched concurrently, each within its own 4 s timeout. The first source in
-   `fallback_order` with a playable copy wins even when a later one answers sooner; the remaining sources follow by
-   id. Sources that need an account the user has not linked are skipped, and every candidate is probed before it is
-   chosen.
-
-Matching folds case, diacritics and punctuation, drops featured artists and edition notes, rejects variant titles
-(remix, live, karaoke, sped up, ...) and clips of 35 s or less for a full-length source, and requires durations
-within `max(5 s, 8 %)`. An equal ISRC wins over metadata.
-
-A found fallback is kept per user and track for 30 minutes and a miss for 60 seconds, so the decision, `HEAD` and
-every range request of one playback read the same bytes after one search. After two different tracks of one account
-are refused as preview only, that account's next tracks go straight to the fallback for 10 minutes.
-
-Responses served from a fallback carry `X-Timbre-Playback-Source: library` or the fallback source id. Each resolution
-is logged as `stream.fallback_resolved`; a search that found nothing logs one `providers.fallback_unresolved` line
-with every source asked and its reason. `[providers] fallback_enabled = false` turns it off.
-
-## Networking
-
-**Inbound.** One listener serves HTTP/1.1 and HTTP/2 (selected by ALPN under TLS), with per-client connection
-limits, header, body, handler and send-stall timeouts, and TCP keep-alive probes on every accepted socket so dead
-peers are dropped.
-
-**Outbound.** Plugins, artwork and radio go through one DNS-pinned, SSRF-guarded fetcher: HTTPS only by default,
-port and host allowlists, every non-global address range refused, and all checks repeated on each of at most 5
-redirects. Connections are pooled process-wide by scheme, host, port and peer address. TLS offers `h2` before
-`http/1.1`; an HTTP/2 connection carries concurrent requests, an HTTP/1.1 one returns to the pool once its body is
-read, and idle connections close after 60 s. A request reuses only a connection to an address it just verified, and
-a request that fails on a pooled connection before its response head is retried on a fresh one. Each TCP connect and
-TLS handshake gets a 4 s attempt; a stalled attempt fails over to a fresh socket on the next pinned address, and the
-last attempt gets the rest of the deadline.
-
-**Artwork bursts.** Both artwork endpoints run at most 8 operations at once through a kernel `Permits` pool. Up to 64
-more requests wait in arrival order for at most 10 s each; only a request that finds the queue full or runs out of
-time gets `503`, and a client that disconnects while queued gives up its place.
-
-## TLS
-
-Built-in HTTPS is TLS 1.3 with hybrid post-quantum key exchange. `X25519MLKEM768` is always first, followed by
-`secp256r1MLKEM768` where the provider has it.
-
-- `pq_kx = "prefer"` (default) keeps classical groups after the hybrid ones, and a client that offers a hybrid
-  group anywhere in its list negotiates it even when it lists a classical group first. `pq_kx = "require"` offers
-  hybrid groups only and needs `min_version = "1.3"`.
-- 256-bit suites come first: `TLS13_AES_256_GCM_SHA384`, then `TLS13_CHACHA20_POLY1305_SHA256`, then
-  `TLS13_AES_128_GCM_SHA256`. On CPUs without hardware AES, ChaCha20-Poly1305 moves to the front.
-  `min_version = "1.2"` adds ECDHE AEAD suites in the same order.
-- The crypto provider is `graviola` on CPUs with AVX2/ADX/BMI2/AES/PCLMUL (x86_64)
-  or NEON/AES/PMULL/SHA2 (aarch64). With `provider = "auto"` (default), older CPUs get a portable fallback provider
-  with the same hybrid group and suite policy. The selection is logged as `tls.provider_selected`.
-- Certificates: `manual` PEM files reloaded every `reload_interval_secs`, `acme` issuance and renewal (RFC 8555,
-  `tls-alpn-01` on the HTTPS port or `http-01`), or a persisted `self_signed` ECDSA P-256 certificate. ACME traffic
-  uses its own provider with `prefer` and TLS 1.2+, so a strict inbound policy never blocks validation.
-
-## Development
-
-`just setup` once per clone (hooks and pinned tools), then `just ci` runs every check CI runs: format, clippy, the
-workspace invariants, dependency and license policy, tests, the fuzz corpus replay, removability and docs.
-Dev and test builds keep line tables for workspace crates and no debug info for dependencies, which keeps `target/`
-small; backtraces still name workspace lines. Contributors and coding agents start at [AGENTS.md](AGENTS.md).
+</details>
 
 ## License
 
-The server is [AGPL-3.0-only](LICENSE). The plugin SDK in `plugin-sdk/` is [MIT](plugin-sdk/LICENSE), so provider
-plugins built on it can use any license. Questions or ideas: me@lunateque.com.
+The server is [AGPL-3.0-only](LICENSE). The plugin SDK in `plugin-sdk/` is [MIT](plugin-sdk/LICENSE), so source
+plugins built on it can use any license. The desktop client is MIT.
