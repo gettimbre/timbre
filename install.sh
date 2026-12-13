@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a prebuilt Timbre binary on Linux x86_64 or macOS arm64:
+# Install a prebuilt Timbre binary on Linux x86_64 or arm64, or macOS arm64:
 #
 #   curl -fsSL https://raw.githubusercontent.com/gettimbre/timbre/main/install.sh | sh
 #
@@ -26,6 +26,7 @@ if [ "$os" = Darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n hw.optional.arm6
 fi
 case "$os/$arch" in
     Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-gnu ;;
+    Linux/aarch64 | Linux/arm64) target=aarch64-unknown-linux-gnu ;;
     Darwin/arm64 | Darwin/aarch64) target=aarch64-apple-darwin ;;
     *) fail "no prebuilt binary for $os $arch; build from source: https://github.com/$repo#build-from-source" ;;
 esac

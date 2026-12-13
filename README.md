@@ -11,7 +11,7 @@ a track, and serves a native GPU desktop client over TLS 1.3 with `X25519MLKEM76
   <img alt="Timbre desktop client: settings" src="docs/assets/timbre_05_settings_framed.png" width="49%">
 </p>
 
-The current release is [v0.1.1](https://github.com/gettimbre/timbre/releases/tag/v0.1.1). Interfaces may still change
+The current release is [v0.1.2](https://github.com/gettimbre/timbre/releases/tag/v0.1.2). Interfaces may still change
 before 1.0.
 
 | Repository | What it is | License |
@@ -119,7 +119,7 @@ turns it off.
 
 ## Quickstart
 
-Prebuilt binaries for Linux x86_64, macOS arm64 and Windows x64:
+Prebuilt binaries for Linux x86_64 and arm64, macOS arm64 and Windows x64:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gettimbre/timbre/main/install.sh | sh
@@ -157,12 +157,13 @@ CI runs.
 ### Docker
 
 Images for `linux/amd64` and `linux/arm64` run as UID 10001 with no shell inside. The music is mounted read-only at
-`/srv/music`; the database and keys live in the `/var/lib/timbre` volume.
+`/srv/music`; the database and keys live in the `/var/lib/timbre` volume. Each release is also tagged by its
+version, `:0.1.2` and `:v0.1.2`.
 
 ```sh
 docker run -d --name timbre -p 4533:4533 \
   -v /srv/music:/srv/music:ro -v timbre-data:/var/lib/timbre \
-  ghcr.io/gettimbre/timbre
+  ghcr.io/gettimbre/timbre:latest
 docker exec timbre timbre user add admin --admin
 docker exec timbre timbre device issue admin phone
 ```

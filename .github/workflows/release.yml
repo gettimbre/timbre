@@ -170,7 +170,7 @@ jobs:
             echo "TAGS=$image:dev" >> "$GITHUB_ENV"
             exit 0
           fi
-          tags="$image:$TAG"
+          tags="$image:$TAG,$image:${TAG#v}"
           # An older tag published by hand must not move `latest` backwards.
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
           if [ "${{ github.ref_type }}" = tag ] || [ "$latest" = "$TAG" ]; then
