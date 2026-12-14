@@ -25,6 +25,8 @@ const ALLOWED: &[&str] = &[
     "deps.allow",
     "docs",
     "fuzz",
+    "install-full.ps1",
+    "install-full.sh",
     "install.ps1",
     "install.sh",
     "justfile",

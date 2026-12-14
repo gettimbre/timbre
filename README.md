@@ -21,6 +21,7 @@ Website: [timbre.page](https://timbre.page). The current release is
 | [gettimbre/timbre](https://github.com/gettimbre/timbre) | The server: library, streaming, sources, OpenSubsonic and `/api/v1` | AGPL-3.0-only |
 | [plugin-sdk](plugin-sdk) (this repository) | SDK, fixture plugin and conformance checker for source plugins | MIT |
 | [gettimbre/timbre-client](https://github.com/gettimbre/timbre-client) | Native GPU desktop client built on GPUI | MIT |
+| [gettimbre/timbre-providers](https://github.com/gettimbre/timbre-providers) | Prebuilt source plugins built on the plugin SDK | MIT |
 
 ## Architecture
 
@@ -155,6 +156,30 @@ timbre --config timbre.toml serve
 `--device`, the first admin user and device key. A hardened systemd unit is in
 [docs/timbre.service](docs/timbre.service). Contributors start at [AGENTS.md](AGENTS.md); `just ci` runs every check
 CI runs.
+
+### Full stack in one command
+
+The server, the desktop client and every prebuilt source plugin, each checked against its release's
+`SHA256SUMS.txt`, plus a ready config:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gettimbre/timbre/main/install-full.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/gettimbre/timbre/main/install-full.ps1 | iex
+```
+
+Binaries go where the plain installers put them, the plugins to `~/.local/share/timbre/plugins`
+(`%LOCALAPPDATA%\timbre\plugins` on Windows). When `timbre.toml` is not there yet (`TIMBRE_DATA_DIR`, by default
+`~/.local/share/timbre` or `%LOCALAPPDATA%\timbre`), the script runs `timbre init` with self-signed TLS, an admin
+user and a device key, and adds one `[providers.plugins.<id>]` block with the binary's SHA-256 per plugin. An existing
+`timbre.toml` is left as it is; the blocks are printed instead. The last two lines say how to start the server and
+what to enter in the desktop client.
+
+`--no-client`, `--no-plugins`, `--no-init`, `--music <dir>` and `--listen <addr>` (`sh -s -- --no-client` when
+piped) have `TIMBRE_NO_CLIENT=1`-style variables for `irm | iex`; the script's header lists them all. On Linux
+without a display the client is skipped.
 
 ### Docker
 
