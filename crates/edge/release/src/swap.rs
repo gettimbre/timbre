@@ -115,26 +115,19 @@ fn stage(target: &Path, staged: &Path, bytes: &[u8]) -> Fallible {
         .and_then(|()| file.sync_all())
         .map_err(|error| install_error(staged, "write", &error))?;
     drop(file);
-    let permissions = match std::fs::metadata(target) {
-        Ok(metadata) => Some(metadata.permissions()),
-        Err(_) => default_permissions(),
-    };
+    let permissions = std::fs::metadata(target)
+        .map(|metadata| metadata.permissions())
+        .ok();
+    #[cfg(unix)]
+    let permissions = Some(permissions.unwrap_or_else(|| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::Permissions::from_mode(0o755)
+    }));
     if let Some(permissions) = permissions {
         std::fs::set_permissions(staged, permissions)
             .map_err(|error| install_error(staged, "set permissions on", &error))?;
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn default_permissions() -> Option<std::fs::Permissions> {
-    use std::os::unix::fs::PermissionsExt as _;
-    Some(std::fs::Permissions::from_mode(0o755))
-}
-
-#[cfg(not(unix))]
-fn default_permissions() -> Option<std::fs::Permissions> {
-    None
 }
 
 /// The first `.old` name that is free or can be freed.
