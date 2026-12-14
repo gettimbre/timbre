@@ -108,11 +108,16 @@ if [ "$plugins" = yes ] && [ "$extras" = no ]; then
 fi
 
 token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
+case "$token" in
+    *[!A-Za-z0-9_]*) fail "GITHUB_TOKEN or GH_TOKEN holds characters a GitHub token never has" ;;
+esac
+# The token goes through a config file or stdin, never argv, where any local
+# user could read it from the process list.
 if command -v curl >/dev/null 2>&1; then
     fetch() { curl -fsSL -o "$2" "$1"; }
     fetch_api() {
         if [ -n "$token" ]; then
-            curl -fsSL -o "$2" -H "Authorization: Bearer $token" "$1"
+            printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsSL -K - -o "$2" "$1"
         else
             curl -fsSL -o "$2" "$1"
         fi
@@ -121,7 +126,11 @@ elif command -v wget >/dev/null 2>&1; then
     fetch() { wget -q -O "$2" "$1"; }
     fetch_api() {
         if [ -n "$token" ]; then
-            wget -q -O "$2" --header "Authorization: Bearer $token" "$1"
+            (
+                umask 077
+                printf 'header = Authorization: Bearer %s\n' "$token" >"$tmp/wgetrc"
+            )
+            WGETRC="$tmp/wgetrc" wget -q -O "$2" "$1"
         else
             wget -q -O "$2" "$1"
         fi
@@ -188,6 +197,13 @@ dir=${TIMBRE_INSTALL_DIR:-$HOME/.local/bin}
 data=${TIMBRE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/timbre}
 plugins_dir=${TIMBRE_PLUGINS_DIR:-$data/plugins}
 config="$data/timbre.toml"
+# A newline in these paths would end a string in the plugin blocks or the
+# launcher entry and start a line of its own there.
+for path in "$dir" "$plugins_dir"; do
+    case "$path" in
+        *[[:cntrl:]]*) fail "control characters are not allowed in a path: $path" ;;
+    esac
+done
 mkdir -p "$dir"
 
 download gettimbre/timbre "${TIMBRE_VERSION:-}" timbre

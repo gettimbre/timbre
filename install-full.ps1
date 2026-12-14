@@ -121,8 +121,23 @@ param(
     }
 
     function Get-Sha256([string]$Path) { return (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant() }
-    # Forward slashes need no escaping in a TOML string and Windows accepts them.
-    function ConvertTo-TomlPath([string]$Path) { return '"' + $Path.Replace('\', '/') + '"' }
+    # A control character would end the string and start a line of its own in
+    # timbre.toml. Forward slashes need no escaping and Windows accepts them.
+    function ConvertTo-TomlPath([string]$Path) {
+        if ($Path -match '\p{Cc}') { throw "timbre install: control characters are not allowed in a path: $Path" }
+        return '"' + $Path.Replace('\', '/').Replace('"', '\"') + '"'
+    }
+    # Quote one argument the way the MSVC runtime splits a command line:
+    # backslashes count only before a quote, so those runs are doubled.
+    # Start-Process passes the line as is, and PowerShell 5.1's own quoting
+    # of native arguments gets a trailing backslash or an inner quote wrong.
+    function ConvertTo-NativeArgument([string]$Value) {
+        if ($Value -match '\p{Cc}') { throw "timbre install: control characters are not allowed in an argument: $Value" }
+        if ($Value -and $Value -notmatch '[\s"]') { return $Value }
+        $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
+        $escaped = [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Groups[1].Value * 2 })
+        return '"' + $escaped + '"'
+    }
 
     try {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -188,7 +203,7 @@ param(
             New-Item -ItemType File -Path $inFile | Out-Null
             # Start-Process keeps init's stderr log from turning into an error
             # record on 5.1; it joins arguments without quoting them.
-            $argLine = ($initArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            $argLine = ($initArgs | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
             $proc = Start-Process -FilePath $server -ArgumentList $argLine -NoNewWindow -Wait -PassThru `
                 -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
             if ($proc.ExitCode -ne 0) {

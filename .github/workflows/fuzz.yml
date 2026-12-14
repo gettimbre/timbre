@@ -46,10 +46,15 @@ jobs:
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Run ${{ matrix.target }} for ${{ github.event.inputs.minutes || '10' }} minutes
         working-directory: fuzz
+        env:
+          MINUTES: ${{ github.event.inputs.minutes || '10' }}
         # Running from `fuzz/` is what selects nightly; `-timeout=10` is
         # libFuzzer's own hang oracle.
         run: |
-          budget="$(( (${{ github.event.inputs.minutes || '10' }}) * 60 ))"
+          case "$MINUTES" in
+            "" | *[!0-9]*) echo "minutes must be a whole number: $MINUTES" >&2; exit 1 ;;
+          esac
+          budget=$((10#$MINUTES * 60))
           cargo fuzz run '${{ matrix.target }}' -- -dict=dict/timbre.dict -timeout=10 -max_total_time="$budget"
       # Only the scheduled main runs write the cache back: a
       # workflow_dispatch from any other branch would otherwise poison the

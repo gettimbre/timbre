@@ -3,7 +3,10 @@ services:
     image: ghcr.io/gettimbre/timbre:latest
     restart: unless-stopped
     ports:
-      - "4533:4533"
+      # Docker publishes ports past the host firewall, so the default stays on
+      # loopback. For LAN or remote clients, turn on TLS in timbre.toml (or
+      # put a TLS proxy in front) and change this to "4533:4533".
+      - "127.0.0.1:4533:4533"
     volumes:
       - ${MUSIC_DIR:-/srv/music}:/srv/music:ro
       - timbre-data:/var/lib/timbre
