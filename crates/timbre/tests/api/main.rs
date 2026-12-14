@@ -101,3 +101,64 @@ fn full_stack_native_api_and_removability_tolerance() {
         checks::logout_revocation(&stack, alice_key, bob_key);
     }
 }
+
+#[test]
+fn update_status_is_admin_only_and_has_the_contract_shape() {
+    let stack = ApiStack::new("updates");
+    if !stack.has_route(Method::Get, "/api/v1/updates") {
+        return;
+    }
+    let (Some(alice_key), Some(bob_key)) = (stack.alice_key.as_deref(), stack.bob_key.as_deref())
+    else {
+        return;
+    };
+    let (status, _) = stack.json(Method::Get, "/api/v1/updates", &[], &[], &[]);
+    assert_eq!(status, 401);
+    let (status, body) = stack.json(
+        Method::Get,
+        "/api/v1/updates",
+        &[],
+        &[("x-timbre-key", bob_key)],
+        &[],
+    );
+    assert_eq!(status, 403, "a user without updates.view: {body}");
+
+    let (status, body) = stack.json(
+        Method::Get,
+        "/api/v1/updates",
+        &[],
+        &[("x-timbre-key", alice_key)],
+        &[],
+    );
+    assert_eq!(status, 200);
+    let install = body["server"]["install"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let command = match install.as_str() {
+        "standalone" => "timbre update",
+        "docker" => "docker compose pull && docker compose up -d",
+        other => panic!("a test binary is no {other} install"),
+    };
+    // No check has run in this data dir, so nothing is known yet.
+    assert_eq!(
+        body,
+        timbre_edge_api::serde_json::json!({
+            "check_enabled": true,
+            "server": {
+                "current": env!("CARGO_PKG_VERSION"),
+                "latest": null,
+                "release_url": null,
+                "checked_at": null,
+                "install": install,
+                "command": command
+            },
+            "providers": {
+                "current": null,
+                "latest": null,
+                "release_url": null,
+                "command": "timbre providers update"
+            }
+        })
+    );
+}

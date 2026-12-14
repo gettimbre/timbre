@@ -217,6 +217,31 @@ cargo build --release --locked
 ./target/release/timbre --version
 ```
 
+### Updates
+
+```sh
+timbre update --check            # is there a newer server release?
+timbre update                    # download, verify and swap in the new binary
+timbre providers update --check  # which configured plugins differ from the latest plugin release?
+timbre providers update          # swap them in and rewrite their sha256 pins in timbre.toml
+```
+
+Both commands talk to `api.github.com` and `github.com` (plus the two `githubusercontent.com` asset hosts they
+redirect to) over HTTPS only, checking every redirect against that list. An archive is checked against its release's
+`SHA256SUMS.txt` before anything in it is read; an entry with an absolute path, a `..`, a link or a device refuses the
+whole archive. The running binary is renamed to `<name>.old` and the new one takes its place, so this works on Windows
+while the server runs; the `.old` file is removed at the next start. Restart the server afterwards. A plugin update
+changes only the characters of each `sha256` value, writes `timbre.toml` with one rename, and leaves the binaries alone
+when the file cannot be rewritten that way. A Docker, Scoop, Homebrew or WinGet install is never replaced:
+`timbre update` prints `docker compose pull && docker compose up -d`, `scoop update timbre`, `brew upgrade timbre` or
+`winget upgrade timbre` instead.
+
+A running server checks for new server and plugin releases once a day, sending a plain request with a
+`timbre/<version>` user agent and the last `ETag`, and keeps the answer in `<data_dir>/updates.json`. Admins see it at
+`GET /api/v1/updates`, which reads that file and never updates anything. `[updates] check = false` or
+`TIMBRE_NO_UPDATE_CHECK=1` turns the check off; `timbre update --dismiss` stops the log reminder for the current
+latest release.
+
 ## Configuration
 
 One TOML file, found as `--config <path>`, then `TIMBRE_CONFIG`, then `./timbre.toml`. Any key can be overridden as
@@ -256,6 +281,7 @@ sha256 = "<sha-256 of the binary>"
 | `[subsonic]` | `federated` (false), `live_search` (false), `share_now_playing`, `append_album_version`, `max_cover_art_size` (2048), `default_max_bitrate`, `default_format` |
 | `[api]` | `max_cover_art_size` (2048), `default_max_bitrate`, `default_format` |
 | `[auth]` | `device_default_expiry_days` |
+| `[updates]` | `check` (true) |
 | `[auth_guard]` | `address_failures` (10), `user_failures` (20), `window_minutes` (15), `max_tracked` |
 | `[audit]` | `keep_days` (365), `queue_capacity`, `drain_seconds` |
 | `[activity]`, `[playlists]`, `[entities]`, `[radio]`, `[mirror]` | Per-user caps, retention and intervals; `[mirror] enabled` is false by default |

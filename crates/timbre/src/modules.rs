@@ -21,7 +21,8 @@ use timbre_kernel::{Fallible, Registry};
         feature = "radio",
         feature = "stream",
         feature = "subsonic",
-        feature = "subsonic_legacy"
+        feature = "subsonic_legacy",
+        feature = "updates"
     )),
     expect(
         clippy::unnecessary_wraps,
@@ -62,5 +63,7 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = registry.module("subsonic", timbre_subsonic::register)?;
     #[cfg(feature = "subsonic_legacy")]
     let registry = registry.module("subsonic_legacy", timbre_subsonic_legacy::register)?;
+    #[cfg(feature = "updates")]
+    let registry = registry.module("updates", timbre_updates::register)?;
     Ok(registry)
 }

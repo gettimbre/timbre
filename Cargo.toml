@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/modules/updates", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/release", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
 # `fuzz/` and `plugin-sdk/` are separate workspaces (own `[workspace]` and
 # lockfile): nightly/clang live in `fuzz/`, and the small FFI shim for child
 # plugins (`dup2`, Job Objects, `PR_SET_PDEATHSIG`) lives in `plugin-sdk/` so
@@ -19,6 +19,7 @@ publish = false
 bytes = "1.12.1"
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 fast_image_resize = "=6.2.0"
+flate2 = "1.1.11"
 form_urlencoded = "1.2.2"
 getrandom = "=0.4.3"
 http = "1.5.0"
@@ -50,6 +51,7 @@ serde_json = "1.0.154"
 sha2 = "=0.11.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "=2.6.1"
+tar = { version = "0.4.46", default-features = false }
 symphonia = { version = "=0.6.1", default-features = false, features = ["opt-simd", "aac", "adpcm", "alac", "flac", "mp1", "mp2", "mp3", "pcm", "vorbis", "aiff", "caf", "isomp4", "mkv", "ogg", "wav", "all-meta"] }
 timbre-edge-api = { path = "crates/edge/api" }
 timbre-edge-byteserve = { path = "crates/edge/byteserve" }
@@ -61,6 +63,7 @@ timbre-edge-fswatch = { path = "crates/edge/fswatch" }
 timbre-edge-http = { path = "crates/edge/http" }
 timbre-edge-image = { path = "crates/edge/image" }
 timbre-edge-plugin = { path = "crates/edge/plugin" }
+timbre-edge-release = { path = "crates/edge/release" }
 timbre-edge-runtime = { path = "crates/edge/runtime" }
 timbre-edge-sqlite = { path = "crates/edge/sqlite" }
 timbre-edge-subsonic = { path = "crates/edge/subsonic" }
@@ -84,6 +87,7 @@ timbre-radio = { path = "crates/modules/radio" }
 timbre-stream = { path = "crates/modules/stream" }
 timbre-subsonic = { path = "crates/modules/subsonic" }
 timbre-subsonic_legacy = { path = "crates/modules/subsonic_legacy" }
+timbre-updates = { path = "crates/modules/updates" }
 tokio = "1.54.1"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["tls12"] }
 toml = "1.2.1"

@@ -1,0 +1,19 @@
+[package]
+name = "timbre-updates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+timbre-edge-api.workspace = true
+timbre-edge-config.workspace = true
+timbre-edge-release.workspace = true
+timbre-kernel.workspace = true
+
+[dev-dependencies]
+timbre-kernel = { workspace = true, features = ["testing"] }

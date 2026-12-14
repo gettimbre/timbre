@@ -33,6 +33,7 @@ timbre-radio = { workspace = true, optional = true }
 timbre-stream = { workspace = true, optional = true }
 timbre-subsonic = { workspace = true, optional = true }
 timbre-subsonic_legacy = { workspace = true, optional = true }
+timbre-updates = { workspace = true, optional = true }
 
 [dev-dependencies]
 timbre-edge-api.workspace = true
@@ -43,7 +44,7 @@ timbre-edge-tags = { workspace = true, features = ["fixtures"] }
 timbre-kernel = { workspace = true, features = ["testing"] }
 
 [features]
-default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "mirror", "playlists", "providers", "radio", "stream", "subsonic", "subsonic_legacy"]
+default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "mirror", "playlists", "providers", "radio", "stream", "subsonic", "subsonic_legacy", "updates"]
 activity = ["dep:timbre-activity"]
 api = ["dep:timbre-api"]
 audit = ["dep:timbre-audit"]
@@ -60,6 +61,7 @@ radio = ["dep:timbre-radio"]
 stream = ["dep:timbre-stream"]
 subsonic = ["dep:timbre-subsonic"]
 subsonic_legacy = ["dep:timbre-subsonic_legacy"]
+updates = ["dep:timbre-updates"]
 
 [[test]]
 name = "auth_cli"

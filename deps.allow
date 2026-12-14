@@ -2,10 +2,10 @@
 # Transitive crates are not listed here; deny.toml gates them by licenses, bans, sources, advisories.
 # Only crates under crates/edge/ and xtask may depend on the crates listed here.
 ra-ap-rustc_lexer the lexer of rustc itself, so xtask reads Rust source exactly as the compiler does
-serde_json reads cargo metadata in xtask, encodes typed catalog values for SQLite, serializes OpenSubsonic JSON in edge/subsonic and frames provider RPCs in edge/plugin
-serde derives edge configuration, persisted native tag data and OpenSubsonic wire models in edge/subsonic
-toml the config file format: it keeps a value tree, so environment overrides merge before deserialization
-tokio the multi-thread executor behind the serving runtime, its timers and its signals
+serde_json reads cargo metadata in xtask, reads release answers and writes the update cache and status in edge/release, encodes typed catalog values for SQLite, serializes OpenSubsonic JSON in edge/subsonic and frames provider RPCs in edge/plugin
+serde derives edge configuration, the update cache in edge/release, persisted native tag data and OpenSubsonic wire models in edge/subsonic
+toml the config file format: it keeps a value tree, so environment overrides merge before deserialization, and edge/release proves a plugin pin rewrite changed nothing else
+tokio the multi-thread executor behind the serving runtime, its timers and its signals, and the current-thread runtime edge/release drives its fetches on
 hyper the HTTP/1.1 and HTTP/2 server implementation edge/http drives and the HTTP/1.1 client over pinned sockets in edge/fetch
 hyper-util the auto protocol-selection server connection and tokio glue for hyper
 http the shared request/response value types hyper speaks
@@ -42,3 +42,5 @@ instant-acme RFC 8555 ACME client for automatic TLS certificate issuance and ren
 rcgen generates self-signed certificates and TLS-ALPN-01 acmeIdentifier challenge certificates in edge/tls
 hyper-rustls HTTPS connector driving outbound ACME directory calls over Timbre's selected CryptoProvider in edge/tls
 webpki-roots Mozilla root CA trust anchors for outbound HTTPS verification in edge/tls (ACME) and edge/fetch
+flate2 inflates the gzip and zip deflate streams of release archives in edge/release
+tar reads the entries of tar.gz release archives in edge/release, which refuses links and paths outside the archive
