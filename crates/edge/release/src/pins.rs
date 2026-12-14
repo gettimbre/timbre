@@ -148,8 +148,9 @@ fn prove(before: &str, after: &str, pins: &[(String, String)]) -> Fallible {
 }
 
 /// Replace `path` with `bytes` in one rename: a reader sees the old file or
-/// the new one, never a mix. The new file keeps the old one's permissions. A
-/// symlink is refused, because the rename would replace the link itself.
+/// the new one, never a mix. The new file keeps the old one's permissions,
+/// and on Unix its owner and group. A symlink is refused, because the
+/// rename would replace the link itself.
 ///
 /// # Errors
 /// `release.pins_failed` when the file is a symlink or cannot be written.
@@ -174,8 +175,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Fallible {
             .open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        crate::owner::keep(&file, &metadata)?;
         drop(file);
-        std::fs::set_permissions(&temporary, metadata.permissions())?;
         std::fs::rename(&temporary, path)
     })();
     written.map_err(|error| {

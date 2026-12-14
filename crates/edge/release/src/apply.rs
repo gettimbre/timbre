@@ -66,6 +66,43 @@ pub struct PluginPin {
     pub sha256: String,
 }
 
+/// The binary path of a `[providers.plugins.<id>]` table as the server
+/// reads it: a relative path is taken from `config_dir`, the directory of
+/// the config file, so the CLI and the service agree whatever their working
+/// directories. Network shares and `\\?\` or `\\.\` device paths are
+/// refused: an update writes and deletes files next to the binary.
+///
+/// # Errors
+/// The reason, for the operator, when the path is refused.
+pub fn plugin_binary(config_dir: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
+    let mut leading = raw.chars().take(2);
+    let is_separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    if is_separator(leading.next()) && is_separator(leading.next()) {
+        return Err(format!(
+            "{raw} is a network or device path; plugins are updated only from a local disk"
+        ));
+    }
+    let path = Path::new(raw);
+    Ok(match config_dir {
+        Some(dir) if path.is_relative() => dir.join(path),
+        _ => path.to_path_buf(),
+    })
+}
+
+/// Refuse to install a release older than the one the last update installed.
+///
+/// # Errors
+/// `release.downgrade_refused` when `release` is older than `installed`.
+pub fn refuse_downgrade(installed: Option<&Version>, release: &Version) -> Fallible {
+    match installed {
+        Some(installed) if release < installed => Err(ReleaseFailure::Downgrade(format!(
+            "the latest release {release} is older than the installed {installed}"
+        ))
+        .boxed()),
+        _ => Ok(()),
+    }
+}
+
 /// What a plugin release means for the configured plugins.
 #[derive(Debug, Default)]
 pub struct PluginPlan {
@@ -75,15 +112,24 @@ pub struct PluginPlan {
     pub current: Vec<String>,
     /// Plugins the release does not ship.
     pub absent: Vec<String>,
+    /// Plugins whose configured binary is not a regular file: an update
+    /// would create a file the service does not run.
+    pub missing: Vec<String>,
 }
 
 /// Match the configured plugins with the release's `provider-*` binaries
 /// by file name; ids come from the configuration and the archive, never
-/// from a list in this build.
+/// from a list in this build. A plugin is only planned for an update when
+/// its configured binary exists as a regular file.
 #[must_use]
 pub fn plan_plugins(entries: &[Entry], plugins: &[PluginPin]) -> PluginPlan {
     let mut plan = PluginPlan::default();
     for plugin in plugins {
+        let is_file = std::fs::symlink_metadata(&plugin.binary).is_ok_and(|meta| meta.is_file());
+        if !is_file {
+            plan.missing.push(plugin.id.clone());
+            continue;
+        }
         let file_name = plugin
             .binary
             .file_name()
@@ -147,3 +193,6 @@ pub fn install_plugins(ctx: &Ctx, config: &Path, plan: &PluginPlan) -> Fallible 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -229,10 +229,12 @@ timbre providers update          # swap them in and rewrite their sha256 pins in
 Both commands talk to `api.github.com` and `github.com` (plus the two `githubusercontent.com` asset hosts they
 redirect to) over HTTPS only, checking every redirect against that list. An archive is checked against its release's
 `SHA256SUMS.txt` before anything in it is read; an entry with an absolute path, a `..`, a link or a device refuses the
-whole archive. The running binary is renamed to `<name>.old` and the new one takes its place, so this works on Windows
-while the server runs; the `.old` file is removed at the next start. Restart the server afterwards. A plugin update
-changes only the characters of each `sha256` value, writes `timbre.toml` with one rename, and leaves the binaries alone
-when the file cannot be rewritten that way. A Docker, Scoop, Homebrew or WinGet install is never replaced:
+whole archive. The running binary is kept as `<name>.old` and the new one takes its place with the old one's mode (and
+owner on Unix), so this works on Windows while the server runs; the `.old` file is removed at the next start, and a
+`<name>.lock` file next to the binary keeps two updates from running at once. Restart the server afterwards. A plugin
+update changes only the characters of each `sha256` value, writes `timbre.toml` with one rename, and leaves the binaries
+alone when the file cannot be rewritten that way. It skips a plugin whose binary is missing or on a network share and
+refuses a plugin release older than the one it installed last. A Docker, Scoop, Homebrew or WinGet install is never replaced:
 `timbre update` prints `docker compose pull && docker compose up -d`, `scoop update timbre`, `brew upgrade timbre` or
 `winget upgrade timbre` instead.
 
@@ -261,7 +263,7 @@ domains = ["music.example.com"]
 contact = "you@example.com"
 
 [providers.plugins.alpha]
-binary = "/opt/timbre/plugins/provider-alpha"
+binary = "/opt/timbre/plugins/provider-alpha"  # a relative path is read from this file's directory
 sha256 = "<sha-256 of the binary>"
 ```
 

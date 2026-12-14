@@ -50,12 +50,12 @@ fn pass(ctx: &Ctx) -> Fallible {
     }
     let client = ReleaseClient::new(Source::github())?;
     let mut first_failure = None;
-    for repo in due {
-        if let Err(failure) = refresh(ctx, &client, cache.repo_mut(repo), repo, now) {
+    for repo in &due {
+        if let Err(failure) = refresh(ctx, &client, cache.repo_mut(*repo), *repo, now) {
             first_failure.get_or_insert(failure);
         }
     }
-    save(ctx, &cache, &settings);
+    let cache = record(ctx, &settings, &cache, &due);
     if let Some(latest) = cache.server.latest()
         && Version::parse(CURRENT).is_some_and(|current| latest > current)
         && cache.server.dismissed_version.as_deref() != Some(latest.to_string().as_str())
@@ -99,7 +99,14 @@ pub(crate) fn refresh(
     Ok(latest)
 }
 
-pub(crate) fn save(ctx: &Ctx, cache: &UpdateCache, settings: &Settings) {
+/// Write `change` into the cache file as it is now, and return the result;
+/// when it cannot be written, `fallback`, after logging why.
+pub(crate) fn modify(
+    ctx: &Ctx,
+    settings: &Settings,
+    fallback: &UpdateCache,
+    change: impl FnOnce(&mut UpdateCache),
+) -> UpdateCache {
     if let Some(parent) = settings
         .cache
         .parent()
@@ -107,7 +114,7 @@ pub(crate) fn save(ctx: &Ctx, cache: &UpdateCache, settings: &Settings) {
     {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Err(failure) = cache.save(&settings.cache) {
+    UpdateCache::modify(&settings.cache, change).unwrap_or_else(|failure| {
         log!(
             ctx,
             warn,
@@ -115,5 +122,21 @@ pub(crate) fn save(ctx: &Ctx, cache: &UpdateCache, settings: &Settings) {
             code = failure.code().as_str(),
             path = settings.cache.display().to_string(),
         );
-    }
+        fallback.clone()
+    })
+}
+
+/// Record the checks of `repos` held in `checked`, keeping what others
+/// wrote to the file meanwhile.
+pub(crate) fn record(
+    ctx: &Ctx,
+    settings: &Settings,
+    checked: &UpdateCache,
+    repos: &[Repo],
+) -> UpdateCache {
+    modify(ctx, settings, checked, |fresh| {
+        for repo in repos {
+            fresh.repo_mut(*repo).take_check(checked.repo(*repo));
+        }
+    })
 }

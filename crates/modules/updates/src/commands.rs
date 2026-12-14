@@ -1,6 +1,6 @@
 //! `timbre update` and `timbre providers update`.
 
-use crate::check::{CURRENT, now, refresh, save};
+use crate::check::{CURRENT, modify, now, record, refresh};
 use crate::config::Settings;
 use crate::failures::UpdatesFailure;
 use crate::log_events::{PLUGINS_UPDATED, SERVER_UPDATED};
@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use timbre_edge_config::{Config, serde};
 use timbre_edge_release::{
     InstallKind, PluginPin, ReleaseClient, Repo, Source, UpdateCache, Version, binary_name,
-    cleanup_stale, fetch_verified, install_plugins, install_server, plan_plugins,
+    cleanup_stale, fetch_verified, install_plugins, install_server, plan_plugins, plugin_binary,
+    refuse_downgrade,
 };
 use timbre_kernel::failures::KernelFailure;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
@@ -53,7 +54,7 @@ fn latest(
         ))
         .boxed()
     })?;
-    save(ctx, &cache, &settings);
+    let cache = record(ctx, &settings, &cache, &[repo]);
     Ok((version, cache, settings))
 }
 
@@ -64,7 +65,7 @@ pub(crate) fn update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
             Box::new(KernelFailure::Usage("this build has no release version")) as Box<_>
         })?;
         let client = ReleaseClient::new(Source::github())?;
-        let (latest, mut cache, settings) = latest(&ctx, &client, Repo::Server)?;
+        let (latest, cache, settings) = latest(&ctx, &client, Repo::Server)?;
         let url = Repo::Server.release_url(&latest);
         if latest <= current {
             ctx.say(format_args!(
@@ -82,8 +83,9 @@ pub(crate) fn update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
                 return Ok(());
             }
             Mode::Dismiss => {
-                cache.server.dismissed_version = Some(latest.to_string());
-                save(&ctx, &cache, &settings);
+                modify(&ctx, &settings, &cache, |fresh| {
+                    fresh.server.dismissed_version = Some(latest.to_string());
+                });
                 ctx.say(format_args!(
                     "The server will not remind you of {latest} again."
                 ))?;
@@ -144,23 +146,42 @@ struct PluginSection {
     sha256: String,
 }
 
-/// The configured plugins and the file that pins them.
-pub(crate) fn configured(ctx: &Ctx) -> Fallible<(Vec<PluginPin>, Option<PathBuf>)> {
+/// The configured plugins, with their binary paths resolved as the server
+/// resolves them.
+pub(crate) struct Configured {
+    pub(crate) pins: Vec<PluginPin>,
+    /// `(id, reason)` of plugins whose binary path is refused.
+    pub(crate) refused: Vec<(String, String)>,
+    /// The file that pins them.
+    pub(crate) file: Option<PathBuf>,
+}
+
+pub(crate) fn configured(ctx: &Ctx) -> Fallible<Configured> {
+    let mut found = Configured {
+        pins: Vec::new(),
+        refused: Vec::new(),
+        file: None,
+    };
     let Some(config) = ctx.resource::<Config>() else {
-        return Ok((Vec::new(), None));
+        return Ok(found);
     };
     let section: ProvidersSection = config.section("providers")?;
-    let pins = section
-        .plugins
-        .into_iter()
-        .filter(|(_, plugin)| !plugin.binary.trim().is_empty())
-        .map(|(id, plugin)| PluginPin {
-            id,
-            binary: PathBuf::from(plugin.binary),
-            sha256: plugin.sha256,
-        })
-        .collect();
-    Ok((pins, config.path().map(PathBuf::from)))
+    found.file = config.path().map(PathBuf::from);
+    let dir = config.path().and_then(std::path::Path::parent);
+    for (id, plugin) in section.plugins {
+        if plugin.binary.trim().is_empty() {
+            continue;
+        }
+        match plugin_binary(dir, &plugin.binary) {
+            Ok(binary) => found.pins.push(PluginPin {
+                id,
+                binary,
+                sha256: plugin.sha256,
+            }),
+            Err(reason) => found.refused.push((id, reason)),
+        }
+    }
+    Ok(found)
 }
 
 /// `provider-<id>` file names in the release that no configured plugin uses.
@@ -181,7 +202,14 @@ fn unconfigured(entries: &[timbre_edge_release::Entry], pins: &[PluginPin]) -> V
 pub(crate) fn providers_update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
         let mode = mode(&rest, false)?;
-        let (pins, config_path) = configured(&ctx)?;
+        let Configured {
+            pins,
+            refused,
+            file: config_path,
+        } = configured(&ctx)?;
+        for (id, reason) in &refused {
+            ctx.say(format_args!("{id}: {reason}, left as it is"))?;
+        }
         if pins.is_empty() {
             ctx.say(format_args!(
                 "No plugins are configured under [providers.plugins]."
@@ -189,8 +217,9 @@ pub(crate) fn providers_update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallibl
             return Ok(());
         }
         let client = ReleaseClient::new(Source::github())?;
-        let (latest, _, _) = latest(&ctx, &client, Repo::Providers)?;
+        let (latest, cache, settings) = latest(&ctx, &client, Repo::Providers)?;
         let tag = latest.tag();
+        refuse_downgrade(cache.providers.installed().as_ref(), &latest)?;
         let entries = fetch_verified(&ctx, &client, Repo::Providers, &latest)?;
         let plan = plan_plugins(&entries, &pins);
         for (id, binary, ..) in &plan.changes {
@@ -202,6 +231,11 @@ pub(crate) fn providers_update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallibl
         for id in &plan.current {
             ctx.say(format_args!("{id}: up to date with {tag}"))?;
         }
+        for id in &plan.missing {
+            ctx.say(format_args!(
+                "{id}: the configured binary is not a file, left as it is"
+            ))?;
+        }
         for id in &plan.absent {
             ctx.say(format_args!("{id}: not in {tag}, left as it is"))?;
         }
@@ -211,8 +245,18 @@ pub(crate) fn providers_update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallibl
                 binary_name(&format!("provider-{id}"))
             ))?;
         }
+        let installed = |ctx: &Ctx| {
+            modify(ctx, &settings, &cache, |fresh| {
+                fresh.providers.installed_version = Some(latest.to_string());
+            });
+        };
         if plan.changes.is_empty() {
-            ctx.say(format_args!("Every configured plugin is up to date."))?;
+            if plan.missing.is_empty() && plan.absent.is_empty() && !plan.current.is_empty() {
+                installed(&ctx);
+            }
+            ctx.say(format_args!(
+                "Every plugin that can be updated is up to date."
+            ))?;
             return Ok(());
         }
         if mode == Mode::Check {
@@ -227,6 +271,7 @@ pub(crate) fn providers_update(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallibl
             cleanup_stale(&ctx, binary);
         }
         install_plugins(&ctx, &config_path, &plan)?;
+        installed(&ctx);
         let updated = plan.changes.len();
         log!(
             ctx,

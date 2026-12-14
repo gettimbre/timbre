@@ -14,6 +14,8 @@ pub const ARCHIVE_REFUSED: FailureCode = FailureCode::new("release.archive_refus
 pub const INSTALL_FAILED: FailureCode = FailureCode::new("release.install_failed");
 /// The config file could not be rewritten with the new pins.
 pub const PINS_FAILED: FailureCode = FailureCode::new("release.pins_failed");
+/// The latest release is older than the one installed last.
+pub const DOWNGRADE_REFUSED: FailureCode = FailureCode::new("release.downgrade_refused");
 /// This build has no release archive for its platform.
 pub const UNSUPPORTED_PLATFORM: FailureCode = FailureCode::new("release.unsupported_platform");
 
@@ -32,6 +34,8 @@ pub enum ReleaseFailure {
     Install(String),
     /// See [`PINS_FAILED`].
     Pins(String),
+    /// See [`DOWNGRADE_REFUSED`].
+    Downgrade(String),
     /// See [`UNSUPPORTED_PLATFORM`].
     Platform,
 }
@@ -51,7 +55,8 @@ impl ReleaseFailure {
             | Self::Sums(reason)
             | Self::Archive(reason)
             | Self::Install(reason)
-            | Self::Pins(reason) => reason.clone(),
+            | Self::Pins(reason)
+            | Self::Downgrade(reason) => reason.clone(),
             Self::Mismatch(name) => {
                 format!("{name} does not match its SHA-256 in {}", crate::SUMS_FILE)
             }
@@ -69,6 +74,7 @@ impl Failure for ReleaseFailure {
             Self::Archive(_) => ARCHIVE_REFUSED,
             Self::Install(_) => INSTALL_FAILED,
             Self::Pins(_) => PINS_FAILED,
+            Self::Downgrade(_) => DOWNGRADE_REFUSED,
             Self::Platform => UNSUPPORTED_PLATFORM,
         }
     }
@@ -87,6 +93,7 @@ impl Failure for ReleaseFailure {
                 "The release did not pass verification."
             }
             Self::Install(_) | Self::Pins(_) => "The update could not be installed.",
+            Self::Downgrade(_) => "The latest release is older than the installed one.",
             Self::Platform => "No release is published for this platform.",
         }
     }

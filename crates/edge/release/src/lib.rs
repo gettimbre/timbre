@@ -13,6 +13,7 @@ mod archive;
 mod cache;
 mod github;
 mod install;
+mod owner;
 mod pins;
 mod platform;
 mod repo;
@@ -26,11 +27,12 @@ pub mod log_events;
 
 pub use apply::{
     PluginPin, PluginPlan, fetch_verified, install_plugins, install_server, plan_plugins,
+    plugin_binary, refuse_downgrade,
 };
 pub use archive::{Entry, Format, unpack};
 pub use cache::{RepoState, UpdateCache};
 pub use github::{Latest, ReleaseClient, Source};
-pub use install::{InstallKind, running_exe};
+pub use install::{InstallKind, Probe, running_exe};
 pub use pins::{rewrite_pins, write_atomic};
 pub use platform::{TARGET, archive_name, binary_name};
 pub use repo::Repo;

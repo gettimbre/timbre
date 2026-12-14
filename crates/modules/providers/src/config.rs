@@ -2,7 +2,7 @@
 
 use crate::failures::ProvidersFailure;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use timbre_edge_config::{Config, ServerSection, serde};
 use timbre_edge_fetch::{FetchPolicy, is_valid_host_pattern, validate_proxy_url};
@@ -166,9 +166,10 @@ impl Settings {
             }
         }
 
+        let config_dir = config.path().and_then(Path::parent);
         let mut plugins = Vec::with_capacity(raw.plugins.len());
         for (raw_id, entry) in raw.plugins {
-            plugins.push(parse_plugin_entry(&raw_id, entry)?);
+            plugins.push(parse_plugin_entry(&raw_id, entry, config_dir)?);
         }
 
         Ok(Self {
@@ -185,7 +186,14 @@ impl Settings {
     }
 }
 
-fn parse_plugin_entry(raw_id: &str, entry: RawPluginSection) -> Fallible<PluginEntry> {
+/// A relative `binary` is read from the config file's directory, so the
+/// service and `timbre providers update` find the same file whatever their
+/// working directories.
+fn parse_plugin_entry(
+    raw_id: &str,
+    entry: RawPluginSection,
+    config_dir: Option<&Path>,
+) -> Fallible<PluginEntry> {
     let id = ProviderId::parse(raw_id).map_err(|_| {
         ProvidersFailure::InvalidConfig(format!("invalid provider id `{raw_id}`")).boxed()
     })?;
@@ -229,7 +237,10 @@ fn parse_plugin_entry(raw_id: &str, entry: RawPluginSection) -> Fallible<PluginE
     };
     Ok(PluginEntry {
         id,
-        binary: PathBuf::from(entry.binary),
+        binary: config_dir.map_or_else(
+            || PathBuf::from(&entry.binary),
+            |dir| dir.join(&entry.binary),
+        ),
         sha256: entry.sha256,
         args: entry.args,
         env: entry.env.into_iter().collect(),
@@ -255,4 +266,39 @@ fn default_data_dir(ctx: &Ctx) -> PathBuf {
 
 pub(crate) fn shared_db(ctx: &Ctx) -> Fallible<Arc<SharedDatabase>> {
     SharedDatabase::require(ctx, ProvidersFailure::NotConfigured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RawPluginSection, parse_plugin_entry};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_relative_plugin_binary_is_found_next_to_the_config_file() {
+        let entry = |binary: &str| RawPluginSection {
+            binary: binary.to_owned(),
+            sha256: "0".repeat(64),
+            ..RawPluginSection::default()
+        };
+        let dir = Path::new("/etc/timbre");
+        let resolved = |binary: &str, dir: Option<&Path>| {
+            parse_plugin_entry("alpha", entry(binary), dir)
+                .map(|plugin| plugin.binary)
+                .ok()
+        };
+        assert_eq!(
+            resolved("provider-alpha", Some(dir)),
+            Some(dir.join("provider-alpha"))
+        );
+        let absolute = if cfg!(windows) {
+            "C:\\timbre\\provider-alpha.exe"
+        } else {
+            "/opt/timbre/provider-alpha"
+        };
+        assert_eq!(resolved(absolute, Some(dir)), Some(PathBuf::from(absolute)));
+        assert_eq!(
+            resolved("provider-alpha", None),
+            Some(PathBuf::from("provider-alpha"))
+        );
+    }
 }

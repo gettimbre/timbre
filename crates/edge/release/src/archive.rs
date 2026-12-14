@@ -14,6 +14,13 @@ use timbre_kernel::Fallible;
 pub(crate) const MAX_UNPACKED: u64 = 512 * 1024 * 1024;
 /// The most entries one archive may hold.
 pub(crate) const MAX_ENTRIES: usize = 4096;
+/// The most an entry reserves up front: its declared size is the archive's
+/// word, so anything past this grows only as bytes really arrive.
+const MAX_PREALLOCATION: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn preallocation(declared: u64) -> usize {
+    usize::try_from(declared.min(MAX_PREALLOCATION)).unwrap_or(0)
+}
 
 /// The archive formats the release workflows publish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +139,7 @@ fn unpack_tar_gz(bytes: &[u8]) -> Fallible<Vec<Entry>> {
         if total > MAX_UNPACKED {
             return Err(refused("the archive unpacks too large"));
         }
-        let mut contents = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let mut contents = Vec::with_capacity(preallocation(size));
         entry
             .read_to_end(&mut contents)
             .map_err(|error| refused(format!("unreadable entry {path}: {error}")))?;

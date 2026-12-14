@@ -14,5 +14,7 @@ pub const VERIFIED: LogEvent = LogEvent::new("release.verified");
 pub const VERIFY_FAILED: LogEvent = LogEvent::new("release.verify_failed");
 /// A file was replaced, the previous one kept beside it as `.old`.
 pub const REPLACED: LogEvent = LogEvent::new("release.replaced");
+/// A target an interrupted swap left missing was put back from its `.old` copy.
+pub const RESTORED: LogEvent = LogEvent::new("release.restored");
 /// A leftover `.old` or `.new` file from an earlier update was removed.
 pub const STALE_REMOVED: LogEvent = LogEvent::new("release.stale_removed");

@@ -33,38 +33,105 @@ pub enum InstallKind {
     Winget,
 }
 
+/// What [`InstallKind::classify`] needs beyond the executable's path.
+pub struct Probe<'a> {
+    /// A container marker was found.
+    pub in_container: bool,
+    /// `HOMEBREW_PREFIX`, as set in the environment.
+    pub homebrew_prefix: Option<&'a str>,
+    /// Whether a file exists, for the files Scoop writes next to an app.
+    pub is_file: &'a dyn Fn(&Path) -> bool,
+}
+
+/// The lowercased components of `path`, separators of either kind, empty
+/// components and a `\\?\` prefix dropped.
+fn components(path: &str) -> Vec<String> {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let path = path.strip_prefix("//?/").unwrap_or(&path);
+    path.split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn has_pair(parts: &[String], first: &str, second: &[&str]) -> bool {
+    parts
+        .windows(2)
+        .any(|pair| matches!(pair, [a, b] if a == first && second.contains(&b.as_str())))
+}
+
+fn is_scoop(exe: &Path, parts: &[String], is_file: &dyn Fn(&Path) -> bool) -> bool {
+    if has_pair(parts, "scoop", &["apps"]) {
+        return true;
+    }
+    // A Scoop root anywhere (`$SCOOP`): <root>/apps/<app>/<current|version>/<exe>,
+    // recognised by the two files Scoop writes into every version directory.
+    let [.., apps, _, version, _] = parts else {
+        return false;
+    };
+    let versioned = version == "current" || version.starts_with(|c: char| c.is_ascii_digit());
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    apps == "apps"
+        && versioned
+        && is_file(&dir.join("manifest.json"))
+        && is_file(&dir.join("install.json"))
+}
+
+fn is_homebrew(path: &str, parts: &[String], prefix: Option<&str>) -> bool {
+    if parts
+        .iter()
+        .any(|part| part == "cellar" || part == "caskroom")
+    {
+        return true;
+    }
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if ["/opt/homebrew/", "/home/linuxbrew/"]
+        .iter()
+        .any(|start| normalized.starts_with(start))
+    {
+        return true;
+    }
+    prefix
+        .filter(|prefix| prefix.starts_with('/'))
+        .map(components)
+        .is_some_and(|prefix| !prefix.is_empty() && parts.starts_with(&prefix))
+}
+
 impl InstallKind {
-    /// Inspect the running process: its container markers and the real path
-    /// of its executable.
+    /// Inspect the running process: its container markers, the real path of
+    /// its executable and the package-manager files around it.
     #[must_use]
     pub fn detect() -> Self {
         let in_container =
             Path::new("/.dockerenv").exists() || std::env::var_os("container").is_some();
-        Self::classify(&running_exe().unwrap_or_default(), in_container)
+        let homebrew_prefix = std::env::var("HOMEBREW_PREFIX").ok();
+        let is_file = |path: &Path| path.is_file();
+        Self::classify(
+            &running_exe().unwrap_or_default(),
+            &Probe {
+                in_container,
+                homebrew_prefix: homebrew_prefix.as_deref(),
+                is_file: &is_file,
+            },
+        )
     }
 
-    /// The kind for an executable at `exe`, with `in_container` from the
-    /// container markers.
+    /// The kind for an executable at `exe`. Package managers are told by the
+    /// layout they install into, not by one default location.
     #[must_use]
-    pub fn classify(exe: &Path, in_container: bool) -> Self {
-        if in_container {
+    pub fn classify(exe: &Path, probe: &Probe<'_>) -> Self {
+        if probe.in_container {
             return Self::Docker;
         }
-        let path = exe
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase();
-        let path = path.strip_prefix("//?/").unwrap_or(&path);
-        if path.contains("/scoop/apps/") {
+        let path = exe.to_string_lossy();
+        let parts = components(&path);
+        if is_scoop(exe, &parts, probe.is_file) {
             Self::Scoop
-        } else if path.contains("/microsoft/winget/packages/")
-            || path.contains("/microsoft/winget/links/")
-        {
+        } else if has_pair(&parts, "winget", &["packages", "links"]) {
             Self::Winget
-        } else if ["/opt/homebrew/", "/usr/local/cellar/", "/home/linuxbrew/"]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-        {
+        } else if is_homebrew(&path, &parts, probe.homebrew_prefix) {
             Self::Homebrew
         } else {
             Self::Standalone
@@ -103,70 +170,4 @@ impl InstallKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::InstallKind;
-    use std::path::Path;
-
-    #[test]
-    fn package_managers_and_containers_are_told_apart_from_standalone_installs() {
-        let cases = [
-            (
-                "C:\\Users\\a\\scoop\\apps\\timbre\\current\\timbre.exe",
-                false,
-                InstallKind::Scoop,
-            ),
-            (
-                "\\\\?\\C:\\Users\\a\\scoop\\apps\\timbre\\0.1.3\\timbre.exe",
-                false,
-                InstallKind::Scoop,
-            ),
-            (
-                "C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Timbre_x\\timbre.exe",
-                false,
-                InstallKind::Winget,
-            ),
-            (
-                "/opt/homebrew/Cellar/timbre/0.1.3/bin/timbre",
-                false,
-                InstallKind::Homebrew,
-            ),
-            (
-                "/usr/local/Cellar/timbre/0.1.3/bin/timbre",
-                false,
-                InstallKind::Homebrew,
-            ),
-            (
-                "/home/linuxbrew/.linuxbrew/Cellar/timbre/0.1.3/bin/timbre",
-                false,
-                InstallKind::Homebrew,
-            ),
-            ("/usr/local/bin/timbre", true, InstallKind::Docker),
-            ("/usr/local/bin/timbre", false, InstallKind::Standalone),
-            (
-                "C:\\Users\\a\\AppData\\Local\\timbre\\bin\\timbre.exe",
-                false,
-                InstallKind::Standalone,
-            ),
-            ("/home/a/scoopy/apps/timbre", false, InstallKind::Standalone),
-        ];
-        for (path, in_container, expected) in cases {
-            assert_eq!(
-                InstallKind::classify(Path::new(path), in_container),
-                expected,
-                "{path}"
-            );
-        }
-        for kind in [
-            InstallKind::Docker,
-            InstallKind::Scoop,
-            InstallKind::Homebrew,
-            InstallKind::Winget,
-        ] {
-            assert!(
-                !kind.self_updates(),
-                "{kind:?} must never replace its own binary"
-            );
-        }
-        assert!(InstallKind::Standalone.self_updates());
-    }
-}
+mod tests;

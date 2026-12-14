@@ -93,7 +93,31 @@ fn startup_removes_the_old_plugin_binaries_an_update_left() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, ["provider-alpha.exe"]);
+    assert_eq!(left, ["provider-alpha.exe", "provider-alpha.exe.lock"]);
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(config_dir);
+}
+
+#[test]
+fn plugin_paths_are_read_like_the_server_reads_them() {
+    let toml = format!(
+        "[providers.plugins.alpha]\nbinary = \"provider-alpha.exe\"\nsha256 = \"{zero}\"\n\
+         [providers.plugins.beta]\nbinary = '\\\\server\\share\\provider-beta.exe'\nsha256 = \"{zero}\"\n",
+        zero = "0".repeat(64)
+    );
+    let (ctx, _, dir) = ctx_with(&toml);
+    let configured = crate::commands::configured(&ctx).expect("configured");
+    let pins: Vec<(&str, &std::path::Path)> = configured
+        .pins
+        .iter()
+        .map(|pin| (pin.id.as_str(), pin.binary.as_path()))
+        .collect();
+    assert_eq!(pins, [("alpha", dir.join("provider-alpha.exe").as_path())]);
+    let refused: Vec<&str> = configured
+        .refused
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(refused, ["beta"]);
+    let _ = std::fs::remove_dir_all(dir);
 }

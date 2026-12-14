@@ -172,7 +172,8 @@ impl CentralHeader {
         let contents = match self.method {
             METHOD_STORED => data.to_vec(),
             METHOD_DEFLATED => {
-                let mut out = Vec::with_capacity(expected);
+                let mut out =
+                    Vec::with_capacity(crate::archive::preallocation(u64::from(self.size)));
                 DeflateDecoder::new(data)
                     .take(u64::from(self.size).saturating_add(1))
                     .read_to_end(&mut out)

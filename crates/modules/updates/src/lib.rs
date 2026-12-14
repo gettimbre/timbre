@@ -69,8 +69,8 @@ fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
     if let Ok(exe) = timbre_edge_release::running_exe() {
         timbre_edge_release::cleanup_stale(ctx, &exe);
     }
-    if let Ok((plugins, _)) = commands::configured(ctx) {
-        for plugin in plugins {
+    if let Ok(configured) = commands::configured(ctx) {
+        for plugin in configured.pins {
             timbre_edge_release::cleanup_stale(ctx, &plugin.binary);
         }
     }
