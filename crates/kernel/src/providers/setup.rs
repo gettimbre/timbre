@@ -14,8 +14,14 @@ pub const MAX_CONFIG_VALUE_BYTES: usize = 4096;
 /// receive them through stored overrides.
 const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL"];
 
+/// A setting that names a program or file for the plugin to run or load is
+/// operator-only: it may come from `timbre.toml`, never from a stored
+/// override that an API caller can write.
+const RESERVED_CONFIG_SUFFIXES: &[&str] = &["_BIN", "_PATH", "_CMD", "_EXEC"];
+
 /// Whether `key` may name a plugin setting: `TIMBRE_` followed by upper-case
-/// ASCII letters, digits and underscores, and not reserved by the host.
+/// ASCII letters, digits and underscores, not reserved by the host and not
+/// naming an executable or a path.
 pub fn is_valid_config_key(key: &str) -> bool {
     let Some(rest) = key.strip_prefix("TIMBRE_") else {
         return false;
@@ -26,6 +32,7 @@ pub fn is_valid_config_key(key: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         && !RESERVED_CONFIG_KEYS.contains(&key)
+        && !RESERVED_CONFIG_SUFFIXES.iter().any(|s| key.ends_with(s))
 }
 
 /// Whether `value` can be passed to a child process environment.
@@ -292,6 +299,7 @@ mod tests {
     fn config_keys_need_the_timbre_prefix_and_skip_host_owned_names() {
         assert!(is_valid_config_key("TIMBRE_APP_ID"));
         assert!(is_valid_config_key("TIMBRE_X2"));
+        assert!(is_valid_config_key("TIMBRE_BINARY_QUALITY"));
         for bad in [
             "PATH",
             "SYSTEMROOT",
@@ -301,6 +309,10 @@ mod tests {
             "TIMBRE_A-B",
             "TIMBRE_PROXY_URL",
             "timbre_x",
+            "TIMBRE_DOWNLOADER_BIN",
+            "TIMBRE_COOKIES_PATH",
+            "TIMBRE_HOOK_CMD",
+            "TIMBRE_HOOK_EXEC",
         ] {
             assert!(!is_valid_config_key(bad), "{bad}");
         }

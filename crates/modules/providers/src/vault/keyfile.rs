@@ -145,6 +145,14 @@ impl KeyStore {
         Ok(key)
     }
 
+    /// The key if it is already loaded, without touching the disk.
+    pub(crate) fn loaded(&self) -> Option<AeadKey> {
+        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            KeyState::Ready(key) => Some(key.clone()),
+            KeyState::Unloaded | KeyState::Degraded => None,
+        }
+    }
+
     /// Reset in-memory cached state (used in tests simulating missing/rotated key).
     #[cfg(test)]
     pub(crate) fn clear_for_test(&self) {

@@ -26,8 +26,10 @@ pub(crate) fn admit(
     provider: &ProviderId,
     items: &mut [ProviderItem],
 ) {
+    let art_secret = core.vault.art_secret();
     for item in items {
-        core.art.stamp_ephemeral(provider, user, item);
+        core.art
+            .stamp_ephemeral(provider, user, art_secret.as_ref(), item);
         if !item.unknown_fields.is_empty() {
             log!(
                 ctx,

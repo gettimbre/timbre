@@ -8,6 +8,7 @@ mod stream;
 mod tags;
 
 use crate::failures::FetchFailure;
+use crate::url::Origin;
 use std::time::Duration;
 use timbre_kernel::Fallible;
 use timbre_kernel::media::ByteSpan;
@@ -114,6 +115,8 @@ pub struct HlsPlaylist {
     pub total_duration: Duration,
     /// Whether `#EXT-X-ENDLIST` was present (complete/VOD playlist).
     pub is_vod: bool,
+    /// Origin of the manifest URL; plugin headers go only to segments here.
+    pub(crate) origin: Origin,
 }
 
 impl HlsPlaylist {

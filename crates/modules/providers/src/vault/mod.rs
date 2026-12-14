@@ -23,7 +23,7 @@ use aad::{SecretKind, build_aad};
 use keyfile::KeyStore;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use timbre_edge_crypto::{open, random_bytes, seal};
+use timbre_edge_crypto::{Digest, hmac_sha256, open, random_bytes, seal};
 use timbre_edge_plugin::PluginAccount;
 use timbre_edge_sqlite::rusqlite::{OptionalExtension as _, params};
 use timbre_kernel::entity::ProviderId;
@@ -37,6 +37,17 @@ pub(crate) struct Vault {
 }
 
 impl Vault {
+    /// Key for account-scoped artwork ids. It is derived from the vault key
+    /// so ids survive restarts; `None` until the key has been loaded, which
+    /// any request on a linked account has done.
+    pub(crate) fn art_secret(&self) -> Option<Digest> {
+        let key = self.keys.loaded()?;
+        Some(hmac_sha256(
+            key.to_hex().expose().as_bytes(),
+            b"timbre.providers.art.v1",
+        ))
+    }
+
     /// Inspect the key file and load linked account summaries into memory at
     /// startup. Never crashes boot when `providers.key` is lost: instead logs
     /// `providers.vault_key_lost` and returns an empty list so all accounts

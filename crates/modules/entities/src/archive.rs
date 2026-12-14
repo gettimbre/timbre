@@ -19,7 +19,10 @@ use timbre_kernel::entity::{Delivery, EntityKind, EntityRef, LinkOrigin, Retenti
 use timbre_kernel::identity::UserName;
 use timbre_kernel::media::ByteSpan;
 use timbre_kernel::providers::{ByteSource, Opened, Providers};
-use timbre_kernel::{Ctx, Failure, Fallible, log};
+use timbre_kernel::{Ctx, Failure, Fallible, Permission, log};
+
+/// Archiving writes into the library every user shares.
+pub(crate) const ARCHIVE: Permission = Permission::new("entities.archive");
 
 /// Largest original accepted for archiving (4 GiB).
 const MAX_ARCHIVE_BYTES: u64 = 4 << 30;
@@ -58,6 +61,10 @@ pub(crate) async fn archive(ctx: &Ctx, user: &UserName, id: &str) -> Fallible<Ar
 }
 
 async fn run(ctx: &Ctx, user: &UserName, id: &str) -> Fallible<Archived> {
+    if !ctx.principal().is_some_and(|p| p.has(ARCHIVE)) {
+        ctx.deny_permission(ARCHIVE);
+        return Err(EntitiesFailure::Forbidden.boxed());
+    }
     let entity_ref = EntityRef::parse_wire(EntityKind::Track, id)
         .ok()
         .filter(|r| !r.is_local())

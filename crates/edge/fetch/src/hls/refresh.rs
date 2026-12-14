@@ -6,11 +6,12 @@ use super::{
     HlsContainer, HlsParseOptions, HlsPlaylist, HlsRefresher, parse_media_playlist_with_options,
     verify_playlist_compatible_with_container,
 };
-use crate::body::collect_chunks;
+use crate::body::collect_chunks_capped;
 use crate::client::{FetchMethod, FetchRequest, FetchResponse, Fetcher};
 use crate::failures::FetchFailure;
 use crate::headers::validate_plugin_headers;
 use crate::log_events::FETCH_HLS_REFRESH;
+use crate::url::{Origin, ParsedUrl};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -72,7 +73,7 @@ pub(super) async fn fetch_with_optional_refresh(
                 method: FetchMethod::Get,
                 range,
                 if_range: None,
-                headers: step_ctx.headers.clone(),
+                headers: headers_for(&step_ctx.playlist.origin, &uri, &step_ctx.headers),
             },
         )
         .await?;
@@ -164,7 +165,7 @@ async fn refresh_and_retry(
         .boxed()
     })?;
     let refreshed = parse_media_playlist_with_options(
-        manifest_url.expose(),
+        manifest_resp.final_url.expose(),
         manifest_text,
         HlsParseOptions {
             allow_live: !step_ctx.playlist.is_vod,
@@ -188,7 +189,7 @@ async fn refresh_and_retry(
                 method: FetchMethod::Get,
                 range: retry_range,
                 if_range: None,
-                headers: next_headers.clone(),
+                headers: headers_for(&refreshed.origin, &retry_uri, &next_headers),
             },
         )
         .await?;
@@ -231,13 +232,7 @@ async fn finalize_step_body(
         }
         .boxed());
     }
-    let bytes = collect_chunks(response.body).await?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_INIT_MAP_BYTES {
-        return Err(FetchFailure::ResponseTooLarge {
-            max_bytes: MAX_INIT_MAP_BYTES,
-        }
-        .boxed());
-    }
+    let bytes = collect_chunks_capped(response.body, MAX_INIT_MAP_BYTES).await?;
     if let Some(sniffed) = sniff_container(&bytes) {
         if sniffed == HlsContainer::MpegTs {
             return Err(FetchFailure::UnsupportedContainer {
@@ -263,6 +258,21 @@ async fn finalize_step_body(
         .boxed());
     }
     Ok(Box::pin(OneChunk(Some(bytes))))
+}
+
+/// Plugin headers may carry credentials for the manifest host; a playlist
+/// can point segments anywhere, so other origins get none.
+fn headers_for(
+    manifest: &Origin,
+    uri: &str,
+    headers: &Secret<Vec<(String, String)>>,
+) -> Secret<Vec<(String, String)>> {
+    let same_origin = ParsedUrl::parse(uri).is_ok_and(|url| &url.origin() == manifest);
+    if same_origin {
+        headers.clone()
+    } else {
+        Secret::new(Vec::new())
+    }
 }
 
 struct OneChunk(Option<Vec<u8>>);

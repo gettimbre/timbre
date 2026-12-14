@@ -98,6 +98,8 @@ pub enum ProtocolViolation {
     },
     /// Monotonic host stream identifier space is exhausted; a fresh process is needed.
     StreamIdExhausted,
+    /// Plugin stopped reading `stdin` while host control frames kept queueing.
+    ControlBacklog,
 }
 
 impl fmt::Display for ProtocolViolation {
@@ -149,6 +151,7 @@ impl fmt::Display for ProtocolViolation {
                 "unexpected frame 0x{frame_type:02x} on stream {stream_id}"
             ),
             Self::StreamIdExhausted => f.write_str("host stream identifier space exhausted"),
+            Self::ControlBacklog => f.write_str("plugin stopped reading host control frames"),
         }
     }
 }

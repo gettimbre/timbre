@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use timbre_kernel::{Ctx, Failure, Fallible};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 /// Maximum concurrent `CREDENTIALS_UPDATED` callback invocations per plugin.
 const MAX_CONCURRENT_CREDENTIAL_UPDATES: usize = 16;
@@ -66,7 +66,9 @@ pub(crate) struct TransportState {
     pub(super) next_stream_id: AtomicU64,
     pub(super) next_ping_nonce: AtomicU64,
     closed: AtomicBool,
-    pub(crate) control_tx: mpsc::UnboundedSender<Frame>,
+    pub(crate) control_tx: mpsc::Sender<Frame>,
+    /// Woken once when `control_tx` is full and the reader must hang up.
+    pub(super) backlog: Notify,
     pub(super) _data_tx: mpsc::Sender<Frame>,
     pub(crate) credit: Mutex<CreditTracker>,
     pub(crate) pending_calls: Mutex<HashMap<u32, PendingCall>>,
@@ -79,7 +81,7 @@ impl TransportState {
     pub(super) fn new(
         ctx: Ctx,
         provider_id: String,
-        control_tx: mpsc::UnboundedSender<Frame>,
+        control_tx: mpsc::Sender<Frame>,
         data_tx: mpsc::Sender<Frame>,
         credentials_hook: Option<CredentialsCallback>,
         cancel_grace: Duration,
@@ -91,6 +93,7 @@ impl TransportState {
             next_ping_nonce: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             control_tx,
+            backlog: Notify::new(),
             _data_tx: data_tx,
             credit: Mutex::new(CreditTracker::new().with_cancel_grace(cancel_grace)),
             pending_calls: Mutex::new(HashMap::new()),
@@ -100,8 +103,23 @@ impl TransportState {
         }
     }
 
+    /// Queue a control frame. A full queue means the plugin has stopped
+    /// reading while it keeps the host answering (`PING`, `ERR`); the
+    /// transport is failed so the supervisor restarts the process.
     pub(crate) fn send_control(&self, frame: Frame) -> bool {
-        self.control_tx.send(frame).is_ok()
+        match self.control_tx.try_send(frame) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if !self.closed.load(Ordering::Acquire) {
+                    self.fail_all(&DisconnectReason::ProtocolViolation(
+                        ProtocolViolation::ControlBacklog,
+                    ));
+                    self.backlog.notify_one();
+                }
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
     }
 
     pub(crate) fn is_closed(&self) -> bool {

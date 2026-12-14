@@ -92,7 +92,7 @@ impl ArtMappings {
         let Some(art_key) = item.art_key.as_deref() else {
             return Ok(());
         };
-        // The stamped id already carries the user salt of account-scoped art;
+        // The stamped id already carries the key and user of account-scoped art;
         // without it only public art can be hashed here.
         let stamped = item
             .snapshot

@@ -211,3 +211,29 @@ pub async fn collect_chunks(mut body: Pin<Box<dyn Chunks + Send + Sync>>) -> Fal
         }
     }
 }
+
+/// [`collect_chunks`] that stops reading once more than `max_bytes` arrived,
+/// for bodies whose size the response did not declare.
+///
+/// # Errors
+/// Returns `fetch.response_too_large` past `max_bytes`, or any failure of
+/// the underlying chunk stream.
+pub(crate) async fn collect_chunks_capped(
+    mut body: Pin<Box<dyn Chunks + Send + Sync>>,
+    max_bytes: u64,
+) -> Fallible<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let next = std::future::poll_fn(|cx| body.as_mut().poll_chunk(cx)).await;
+        match next {
+            Some(Ok(chunk)) => {
+                out.extend_from_slice(&chunk);
+                if u64::try_from(out.len()).unwrap_or(u64::MAX) > max_bytes {
+                    return Err(FetchFailure::ResponseTooLarge { max_bytes }.boxed());
+                }
+            }
+            Some(Err(err)) => return Err(err),
+            None => return Ok(out),
+        }
+    }
+}

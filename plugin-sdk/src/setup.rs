@@ -12,9 +12,14 @@ use serde::{Deserialize, Serialize};
 /// Settings the host sets on its own and never accepts as a declared field.
 pub const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL"];
 
+/// Settings ending in one of these name a program or file to run or load;
+/// the host takes them from `timbre.toml` only and never offers them in setup.
+const RESERVED_CONFIG_SUFFIXES: &[&str] = &["_BIN", "_PATH", "_CMD", "_EXEC"];
+
 /// Whether `key` may name a declared setting: `TIMBRE_` followed by
-/// upper-case ASCII letters, digits and underscores, at most 64 bytes, and
-/// not in [`RESERVED_CONFIG_KEYS`]. The host drops other fields.
+/// upper-case ASCII letters, digits and underscores, at most 64 bytes, not in
+/// [`RESERVED_CONFIG_KEYS`] and not ending in `_BIN`, `_PATH`, `_CMD` or
+/// `_EXEC`. The host drops other fields.
 pub fn is_valid_config_key(key: &str) -> bool {
     let Some(rest) = key.strip_prefix("TIMBRE_") else {
         return false;
@@ -25,6 +30,7 @@ pub fn is_valid_config_key(key: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         && !RESERVED_CONFIG_KEYS.contains(&key)
+        && !RESERVED_CONFIG_SUFFIXES.iter().any(|s| key.ends_with(s))
 }
 
 /// How much the plugin needs one setting.
@@ -211,6 +217,8 @@ mod tests {
             "TIMBRE_",
             "TIMBRE_lower",
             "TIMBRE_PROXY_URL",
+            "TIMBRE_TOOL_BIN",
+            "TIMBRE_STORE_PATH",
         ] {
             assert!(!is_valid_config_key(bad), "{bad}");
         }

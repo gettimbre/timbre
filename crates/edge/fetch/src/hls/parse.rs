@@ -207,6 +207,7 @@ impl ParserState {
             container,
             total_duration: self.total_duration,
             is_vod: self.has_endlist,
+            origin: self.base_url.origin(),
         })
     }
 }

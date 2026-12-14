@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 /// any lower-priority data frames.
 pub(super) async fn writer_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut control_rx: mpsc::UnboundedReceiver<Frame>,
+    mut control_rx: mpsc::Receiver<Frame>,
     mut data_rx: mpsc::Receiver<Frame>,
     state: Arc<TransportState>,
 ) {
@@ -63,7 +63,14 @@ pub(super) async fn reader_loop<R: AsyncRead + Unpin>(
     disconnected_tx: oneshot::Sender<DisconnectReason>,
 ) {
     let reason = loop {
-        match read_frame_typed(&mut reader).await {
+        let read = tokio::select! {
+            biased;
+            () = state.backlog.notified() => {
+                break report_violation(&state, ProtocolViolation::ControlBacklog);
+            }
+            read = read_frame_typed(&mut reader) => read,
+        };
+        match read {
             Ok(Some(frame)) => {
                 if let Some(stop) = dispatch_frame(&state, &frame) {
                     break stop;
@@ -71,14 +78,7 @@ pub(super) async fn reader_loop<R: AsyncRead + Unpin>(
             }
             Ok(None) => break DisconnectReason::Eof,
             Err(FrameReadError::Protocol(violation)) => {
-                log!(
-                    state.ctx,
-                    error,
-                    PROTOCOL_VIOLATION,
-                    provider = state.provider_id,
-                    detail = violation.to_string()
-                );
-                break DisconnectReason::ProtocolViolation(violation);
+                break report_violation(&state, violation);
             }
             Err(FrameReadError::Io(reason)) => {
                 break DisconnectReason::IoError(reason);
@@ -97,14 +97,7 @@ fn dispatch_frame(state: &Arc<TransportState>, frame: &Frame) -> Option<Disconne
                 frame_type: frame.frame_type.as_byte(),
                 stream_id: frame.stream_id,
             };
-            log!(
-                state.ctx,
-                error,
-                PROTOCOL_VIOLATION,
-                provider = state.provider_id,
-                detail = violation.to_string()
-            );
-            Some(DisconnectReason::ProtocolViolation(violation))
+            Some(report_violation(state, violation))
         }
         FrameType::Ping => {
             if let Ok(nonce) = frame.ping_nonce() {

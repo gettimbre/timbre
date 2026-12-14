@@ -12,6 +12,7 @@ use crate::service::ProvidersCore;
 use std::sync::Arc;
 use std::time::Duration;
 use store::{ArtMapping, ArtMappings, now_ms_u64};
+use timbre_edge_crypto::{Digest, hmac_sha256};
 use timbre_edge_fetch::{FetchPolicy, FetchRequest, Fetcher};
 use timbre_edge_image::{Limits, content_hash, remote_art_hash, thumbnail};
 use timbre_kernel::artwork::{Image, ImageBody};
@@ -45,18 +46,29 @@ struct CachedOriginal {
 }
 
 /// Hash of an artwork reference. Account-scoped art (private playlist covers,
-/// personal mixes) is salted with the user so its `pa~` id, mapping row and
-/// disk cache entry are reachable only from that user's own responses.
+/// personal mixes) is keyed with a server secret and the user, so its `pa~`
+/// id cannot be computed from a user name and an art key; without the secret
+/// it gets no id at all.
 pub(crate) fn scoped_art_hash(
     provider: &ProviderId,
     user: &UserName,
     scope: SnapshotScope,
     art_key: &str,
-) -> ArtHash {
+    secret: Option<&Digest>,
+) -> Option<ArtHash> {
     match scope {
-        SnapshotScope::Public => remote_art_hash(provider, art_key),
+        SnapshotScope::Public => Some(remote_art_hash(provider, art_key)),
         SnapshotScope::Account => {
-            remote_art_hash(provider, &format!("{}\u{1f}{art_key}", user.as_str()))
+            let secret = secret?;
+            let mut message = Vec::new();
+            for part in [provider.as_str(), user.as_str(), art_key] {
+                let len = u32::try_from(part.len()).unwrap_or(u32::MAX);
+                message.extend_from_slice(&len.to_be_bytes());
+                message.extend_from_slice(part.as_bytes());
+            }
+            let tag = hmac_sha256(secret.as_bytes(), &message);
+            let head: [u8; 16] = tag.as_bytes().first_chunk().copied()?;
+            Some(ArtHash::from_u128(u128::from_be_bytes(head)))
         }
     }
 }
@@ -65,7 +77,9 @@ pub(crate) fn scoped_art_hash(
 #[derive(Default)]
 pub(crate) struct RemoteArt {
     mappings: ArtMappings,
-    flight: SingleFlight<(ProviderId, String), CachedOriginal>,
+    /// Keyed by the art hash, which differs per user for account-scoped art,
+    /// so one user never receives bytes fetched with another's account.
+    flight: SingleFlight<ArtHash, CachedOriginal>,
 }
 
 impl RemoteArt {
@@ -76,12 +90,16 @@ impl RemoteArt {
         &self,
         provider: &ProviderId,
         user: &UserName,
+        secret: Option<&Digest>,
         item: &mut ProviderItem,
     ) {
         let Some(art_key) = item.art_key.clone() else {
             return;
         };
-        let hash = scoped_art_hash(provider, user, item.scope, &art_key);
+        let Some(hash) = scoped_art_hash(provider, user, item.scope, &art_key, secret) else {
+            item.snapshot.art_id = None;
+            return;
+        };
         item.snapshot.art_id = Some(ArtId::Remote(hash.clone()).encode());
         self.mappings.put_ephemeral(
             hash,
@@ -154,7 +172,7 @@ impl RemoteArt {
             }
 
             // 5. Detached single-flight fetch + decode + disk store of original.
-            let flight_key = (mapping.provider.clone(), mapping.art_key.clone());
+            let flight_key = hash.clone();
             let core_f = Arc::clone(&core);
             let ctx_f = ctx.clone();
             let hash_f = hash.clone();
@@ -334,7 +352,9 @@ mod tests {
         let p = ProviderId::parse("demo").expect("provider");
         let alice = UserName::parse_canonical("alice").expect("alice");
         let bob = UserName::parse_canonical("bob").expect("bob");
-        let hash = |user: &UserName, scope| scoped_art_hash(&p, user, scope, "cover1");
+        let secret = hmac_sha256(b"server", b"art");
+        let hash =
+            |user: &UserName, scope| scoped_art_hash(&p, user, scope, "cover1", Some(&secret));
         assert_ne!(
             hash(&alice, SnapshotScope::Account),
             hash(&bob, SnapshotScope::Account)
@@ -343,5 +363,19 @@ mod tests {
             hash(&alice, SnapshotScope::Public),
             hash(&bob, SnapshotScope::Public)
         );
+    }
+
+    #[test]
+    fn account_art_hash_depends_on_the_server_secret() {
+        let p = ProviderId::parse("demo").expect("provider");
+        let alice = UserName::parse_canonical("alice").expect("alice");
+        let unkeyed = remote_art_hash(&p, "alice\u{1f}cover1");
+        let ours = hmac_sha256(b"server-a", b"art");
+        let theirs = hmac_sha256(b"server-b", b"art");
+        let hash = |secret| scoped_art_hash(&p, &alice, SnapshotScope::Account, "cover1", secret);
+        let keyed = hash(Some(&ours)).expect("keyed");
+        assert_ne!(keyed, unkeyed);
+        assert_ne!(Some(keyed), hash(Some(&theirs)));
+        assert_eq!(hash(None), None);
     }
 }

@@ -24,6 +24,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+/// Control frames queued for a plugin before it counts as not reading.
+const CONTROL_QUEUE_FRAMES: usize = 256;
+
 /// Active multiplexed connection to one plugin process.
 pub struct PluginTransport {
     state: Arc<TransportState>,
@@ -89,7 +92,7 @@ impl PluginTransport {
             }
         };
 
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (control_tx, control_rx) = mpsc::channel::<Frame>(CONTROL_QUEUE_FRAMES);
         let (data_tx, data_rx) = mpsc::channel::<Frame>(64);
         let (disc_tx, disc_rx) = oneshot::channel();
 

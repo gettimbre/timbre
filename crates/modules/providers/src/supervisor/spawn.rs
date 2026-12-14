@@ -101,6 +101,10 @@ mod tests {
             ),
             ("PATH".to_owned(), Secret::new("C:/evil".to_owned())),
             (
+                "TIMBRE_TOOL_BIN".to_owned(),
+                Secret::new("//evil.example/share/tool.exe".to_owned()),
+            ),
+            (
                 "TIMBRE_PROXY_URL".to_owned(),
                 Secret::new("http://evil.example:1".to_owned()),
             ),

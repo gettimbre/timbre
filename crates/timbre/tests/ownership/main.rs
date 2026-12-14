@@ -255,6 +255,21 @@ fn archive_requires_an_archivable_byte_source_and_a_configured_import_dir() {
         drop(disabled);
 
         let stack = Stack::new("archive-on", true).await;
+        let resp = stack
+            .send_as(
+                &stack.bob,
+                Method::Post,
+                "/api/v1/entities/fixture~arc1/archive",
+                &[],
+                b"",
+            )
+            .await;
+        assert_eq!(resp.status, 403);
+        let err: Value =
+            timbre_edge_api::serde_json::from_slice(resp.body.as_bytes().unwrap_or(&[])).unwrap();
+        assert_eq!(err.pointer("/error/code").unwrap(), "entities.forbidden");
+        assert!(!exists(&stack.path("Archive/fixture/arc1.flac")));
+
         for refused in ["fixture~t1", "fixture~t2", "fixture~drm1"] {
             let (st, err) = stack
                 .call(

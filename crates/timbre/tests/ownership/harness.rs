@@ -91,6 +91,8 @@ pub(crate) struct Stack {
     kernel: Arc<Kernel>,
     runtime: Arc<TokioRuntime>,
     pub(crate) alice: String,
+    /// Device key of `bob`, who holds `api.listen` only.
+    pub(crate) bob: String,
     pub(crate) music: PathBuf,
     dir: PathBuf,
 }
@@ -163,15 +165,27 @@ impl Stack {
         let (issue, _) = kernel
             .find_command(&["device".into(), "issue".into()])
             .unwrap();
-        issue(cli, vec!["alice".into(), "desktop".into()])
+        issue(cli.clone(), vec!["alice".into(), "desktop".into()])
             .await
             .unwrap();
         let alice = captured.0.lock().unwrap().take().unwrap();
+        add_user(cli.clone(), vec!["bob".into()]).await.unwrap();
+        let (grant, _) = kernel
+            .find_command(&["user".into(), "grant".into()])
+            .unwrap();
+        grant(cli.clone(), vec!["bob".into(), "api.listen".into()])
+            .await
+            .unwrap();
+        issue(cli, vec!["bob".into(), "phone".into()])
+            .await
+            .unwrap();
+        let bob = captured.0.lock().unwrap().take().unwrap();
         kernel.start_jobs(&Ctx::root(&kernel));
         let stack = Self {
             kernel,
             runtime,
             alice,
+            bob,
             music,
             dir,
         };
@@ -247,9 +261,21 @@ impl Stack {
         hit.pointer("/id").unwrap().as_str().unwrap().to_owned()
     }
 
-    /// Send an authenticated federated (`entities=1`) request.
+    /// Send an authenticated federated (`entities=1`) request as `alice`.
     pub(crate) async fn send(
         &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &[u8],
+    ) -> Response {
+        self.send_as(&self.alice, method, path, query, body).await
+    }
+
+    /// [`Self::send`] with the device key `key`.
+    pub(crate) async fn send_as(
+        &self,
+        key: &str,
         method: Method,
         path: &str,
         query: &[(&str, &str)],
@@ -270,7 +296,7 @@ impl Stack {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             headers: vec![
-                ("x-timbre-key".to_owned(), self.alice.as_bytes().to_vec()),
+                ("x-timbre-key".to_owned(), key.as_bytes().to_vec()),
                 ("x-timbre-capabilities".to_owned(), b"entities=1".to_vec()),
                 ("content-type".to_owned(), b"application/json".to_vec()),
             ],

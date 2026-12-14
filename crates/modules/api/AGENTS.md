@@ -51,8 +51,8 @@ as `/link` and `/link/complete`; a device flow still waiting answers `409`
   rescan links it again; remote delivery resumes.
 - `DELETE /api/v1/entities/{id}/links/{track}/override`: forget the manual
   decision and let strong-key matching decide again.
-- `POST /api/v1/entities/{id}/archive`: `Entities::archive`; answers
-  `{id, track_id, bytes, reused}`.
+- `POST /api/v1/entities/{id}/archive`: `Entities::archive`, needs
+  `entities.archive`; answers `{id, track_id, bytes, reused}`.
 
 The link routes answer the updated entity. `POST /api/v1/stream/{id}/decision`
 decides a remote id with a linked local file as that file.

@@ -122,9 +122,7 @@ fn status_for(
     Ok(build(core, provider, view, user.as_ref(), manager))
 }
 
-/// Normalize and check `changes`: `""` becomes a removal, keys must follow
-/// the `TIMBRE_*` rule and, once the plugin has answered `HELLO`, be among
-/// the settings it declares.
+/// Check `changes` against what the plugin declared in its last `HELLO`.
 fn validate(
     core: &ProvidersCore,
     provider: &ProviderId,
@@ -134,9 +132,6 @@ fn validate(
         .supervisor
         .setup_view(provider)
         .ok_or_else(|| unknown(provider))?;
-    if changes.is_empty() || changes.len() > MAX_CHANGES {
-        return Err(ProvidersFailure::BadRequest("Send between 1 and 32 settings.").boxed());
-    }
     let declared: Option<Vec<String>> = view.hello.as_ref().map(|hello| {
         hello
             .config_fields()
@@ -144,6 +139,20 @@ fn validate(
             .map(|field| field.key)
             .collect()
     });
+    check_changes(declared.as_deref(), changes)
+}
+
+/// Normalize and check `changes`: `""` becomes a removal, keys must follow
+/// the `TIMBRE_*` rule and be among the settings the plugin declares. A
+/// plugin that has not answered `HELLO` declares nothing yet, so only
+/// removals pass.
+fn check_changes(
+    declared: Option<&[String]>,
+    changes: Vec<ConfigChange>,
+) -> Fallible<Vec<ConfigChange>> {
+    if changes.is_empty() || changes.len() > MAX_CHANGES {
+        return Err(ProvidersFailure::BadRequest("Send between 1 and 32 settings.").boxed());
+    }
     let mut out: Vec<ConfigChange> = Vec::with_capacity(changes.len());
     for mut change in changes {
         if !is_valid_config_key(&change.key) {
@@ -152,16 +161,23 @@ fn validate(
             )
             .boxed());
         }
-        if declared
-            .as_ref()
-            .is_some_and(|keys| !keys.contains(&change.key))
-        {
-            return Err(
-                ProvidersFailure::BadRequest("The plugin does not declare this setting.").boxed(),
-            );
-        }
         if change.value.as_ref().is_some_and(|v| v.expose().is_empty()) {
             change.value = None;
+        }
+        match declared {
+            Some(keys) if !keys.contains(&change.key) => {
+                return Err(ProvidersFailure::BadRequest(
+                    "The plugin does not declare this setting.",
+                )
+                .boxed());
+            }
+            None if change.value.is_some() => {
+                return Err(ProvidersFailure::BadRequest(
+                    "The plugin has not started yet; settings can only be cleared.",
+                )
+                .boxed());
+            }
+            _ => {}
         }
         if change
             .value
@@ -285,5 +301,41 @@ impl ProviderSetup for ProvidersService {
             );
             restart_and_report(&core, &ctx, &provider).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use timbre_kernel::Secret;
+
+    fn set(key: &str, value: &str) -> ConfigChange {
+        ConfigChange {
+            key: key.to_owned(),
+            value: Some(Secret::new(value.to_owned())),
+        }
+    }
+
+    fn keys(changes: &[ConfigChange]) -> Vec<(&str, bool)> {
+        changes
+            .iter()
+            .map(|c| (c.key.as_str(), c.value.is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn before_hello_only_removals_are_accepted() {
+        assert!(check_changes(None, vec![set("TIMBRE_REGION", "kz")]).is_err());
+        let cleared = check_changes(None, vec![set("TIMBRE_REGION", "")]).expect("clear");
+        assert_eq!(keys(&cleared), [("TIMBRE_REGION", false)]);
+    }
+
+    #[test]
+    fn after_hello_only_declared_safe_keys_are_accepted() {
+        let declared = ["TIMBRE_REGION".to_owned(), "TIMBRE_TOOL_BIN".to_owned()];
+        let ok = check_changes(Some(&declared), vec![set("TIMBRE_REGION", "kz")]).expect("set");
+        assert_eq!(keys(&ok), [("TIMBRE_REGION", true)]);
+        assert!(check_changes(Some(&declared), vec![set("TIMBRE_OTHER", "x")]).is_err());
+        assert!(check_changes(Some(&declared), vec![set("TIMBRE_TOOL_BIN", "x")]).is_err());
     }
 }

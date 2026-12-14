@@ -17,6 +17,8 @@ pub const NOT_SUPPORTED: FailureCode = FailureCode::new("entities.not_supported"
 pub const PROVIDERS_UNAVAILABLE: FailureCode = FailureCode::new("entities.providers_unavailable");
 /// No `Catalog` port can confirm a local track for a manual link.
 pub const CATALOG_UNAVAILABLE: FailureCode = FailureCode::new("entities.catalog_unavailable");
+/// The caller lacks `entities.archive` (`403`).
+pub const FORBIDDEN: FailureCode = FailureCode::new("entities.forbidden");
 /// The item's source does not allow archiving it (`403`).
 pub const ARCHIVE_FORBIDDEN: FailureCode = FailureCode::new("entities.archive_forbidden");
 /// Archiving is disabled because no library import directory is configured (`409`).
@@ -43,6 +45,8 @@ pub enum EntitiesFailure {
     ProvidersUnavailable,
     /// `Catalog` port is not registered.
     CatalogUnavailable,
+    /// The caller lacks `entities.archive`.
+    Forbidden,
     /// The source does not allow archiving this item.
     ArchiveForbidden(&'static str),
     /// No import directory is configured.
@@ -70,6 +74,7 @@ impl fmt::Display for EntitiesFailure {
             | Self::NotSupported(msg)
             | Self::ArchiveForbidden(msg)
             | Self::ArchiveFailed(msg) => f.write_str(msg),
+            Self::Forbidden => f.write_str("entities.archive is required"),
             Self::ArchiveDisabled => f.write_str("archiving is disabled"),
             Self::ProvidersUnavailable => f.write_str("providers service is not available"),
             Self::CatalogUnavailable => f.write_str("catalog service is not available"),
@@ -88,6 +93,7 @@ impl Failure for EntitiesFailure {
             Self::NotSupported(_) => NOT_SUPPORTED,
             Self::ProvidersUnavailable => PROVIDERS_UNAVAILABLE,
             Self::CatalogUnavailable => CATALOG_UNAVAILABLE,
+            Self::Forbidden => FORBIDDEN,
             Self::ArchiveForbidden(_) => ARCHIVE_FORBIDDEN,
             Self::ArchiveDisabled => ARCHIVE_DISABLED,
             Self::ArchiveFailed(_) => ARCHIVE_FAILED,
@@ -102,7 +108,7 @@ impl Failure for EntitiesFailure {
             Self::NotFound(_) => 404,
             Self::NotSupported(_) | Self::ProvidersUnavailable => 501,
             Self::CatalogUnavailable => 503,
-            Self::ArchiveForbidden(_) => 403,
+            Self::Forbidden | Self::ArchiveForbidden(_) => 403,
             Self::ArchiveDisabled => 409,
             Self::ArchiveFailed(_) => 502,
         }
@@ -117,6 +123,7 @@ impl Failure for EntitiesFailure {
             | Self::NotSupported(msg)
             | Self::ArchiveForbidden(msg)
             | Self::ArchiveFailed(msg) => msg,
+            Self::Forbidden => "Archiving needs the entities.archive permission.",
             Self::ArchiveDisabled => {
                 "Archiving is disabled: no library import directory is configured."
             }
