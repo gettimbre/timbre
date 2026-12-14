@@ -7,8 +7,9 @@ use crate::future::BoxFuture;
 use crate::log::LogEvent;
 use crate::log_events::{JOB_FAILED, JOB_FINISHED, JOB_STARTED};
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// The handler shape of a job: runs until the future it returns completes.
@@ -19,8 +20,11 @@ pub type JobHandler = fn(Ctx) -> BoxFuture<Fallible>;
 /// pass is awaited. A pass failure is logged rather than ending the job: a
 /// briefly busy database must not disable the loop.
 ///
+/// Between passes the job waits on the runtime's timer, so it holds no
+/// blocking thread and wakes nothing until the next pass or the stop signal.
+///
 /// # Errors
-/// Returns a failure if the blocking worker panics.
+/// Returns a failure if a pass panics.
 pub async fn run_periodic(
     ctx: &Ctx,
     first_delay: Duration,
@@ -28,49 +32,34 @@ pub async fn run_periodic(
     failed: LogEvent,
     work: fn(&Ctx) -> Fallible,
 ) -> Fallible {
-    let stopped = Arc::new(AtomicBool::new(false));
-    let in_worker = Arc::clone(&stopped);
-    let worker = ctx.clone();
-    let mut blocking = ctx.blocking(move || {
-        let pass = || {
+    let mut shutdown = ctx.shutdown();
+    let mut delay = Some(first_delay).filter(|delay| !delay.is_zero());
+    loop {
+        if let Some(delay) = delay
+            && !sleep_unless_stopped(ctx.sleep(delay), &mut shutdown).await
+        {
+            return Ok(());
+        }
+        let worker = ctx.clone();
+        ctx.blocking(move || {
             if let Err(failure) = work(&worker) {
                 crate::log!(worker, warn, failed, code = failure.code().as_str());
             }
-        };
-        if first_delay.is_zero() || sleep(first_delay, &in_worker) {
-            pass();
-            while sleep(interval, &in_worker) {
-                pass();
-            }
-        }
-    });
-    let mut shutdown = Some(ctx.shutdown());
-    poll_fn(move |cx| {
-        if shutdown
-            .as_mut()
-            .is_some_and(|signal| signal.as_mut().poll(cx).is_ready())
-        {
-            stopped.store(true, Ordering::Release);
-            shutdown = None;
-        }
-        blocking.as_mut().poll(cx)
-    })
-    .await
+        })
+        .await?;
+        delay = Some(interval);
+    }
 }
 
-fn sleep(duration: Duration, stopped: &AtomicBool) -> bool {
-    // The runtime has no timer. Short sleeps bound the shutdown delay.
-    const SLICE: Duration = Duration::from_millis(100);
-    let mut left = duration;
-    while !left.is_zero() {
-        if stopped.load(Ordering::Acquire) {
-            return false;
+/// `true` when `sleep` finished first, `false` when the stop signal did.
+async fn sleep_unless_stopped(mut sleep: BoxFuture<()>, shutdown: &mut BoxFuture<()>) -> bool {
+    poll_fn(|cx| {
+        if shutdown.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(false);
         }
-        let slice = left.min(SLICE);
-        std::thread::sleep(slice);
-        left -= slice;
-    }
-    !stopped.load(Ordering::Acquire)
+        sleep.as_mut().poll(cx).map(|()| true)
+    })
+    .await
 }
 
 struct Entry {
@@ -193,6 +182,9 @@ impl JobTracker {
         true
     }
 }
+
+#[cfg(test)]
+mod periodic;
 
 #[cfg(test)]
 mod tests {

@@ -7,6 +7,7 @@ use crate::failures::PluginFailure;
 use crate::rpc::CredentialsCallback;
 use std::fmt;
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::time::Duration;
 use timbre_kernel::{BoxFuture, Fallible};
@@ -189,35 +190,63 @@ impl PluginLauncher for CommandLauncher {
                 .envs(sanitized_base_env())
                 .envs(env.iter().map(|(k, v)| (k, v)))
                 .args(&args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            let mut child = cmd.spawn().map_err(|err| {
+            #[cfg(windows)]
+            let host = {
+                let (host, child) = super::pipes::open().await.map_err(|err| {
+                    PluginFailure::SpawnFailed {
+                        reason: format!("failed to open plugin pipes: {err}"),
+                    }
+                    .boxed()
+                })?;
+                cmd.stdin(child.stdin)
+                    .stdout(child.stdout)
+                    .stderr(child.stderr);
+                host
+            };
+            #[cfg(not(windows))]
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let child = cmd.spawn().map_err(|err| {
                 PluginFailure::SpawnFailed {
                     reason: format!("failed to spawn {}: {err}", binary.display()),
                 }
                 .boxed()
             })?;
-            let stdin = child.stdin.take().ok_or_else(|| {
-                PluginFailure::SpawnFailed {
-                    reason: "spawned child missing piped stdin".to_owned(),
-                }
-                .boxed()
-            })?;
-            let stdout = child.stdout.take().ok_or_else(|| {
-                PluginFailure::SpawnFailed {
-                    reason: "spawned child missing piped stdout".to_owned(),
-                }
-                .boxed()
-            })?;
-            let stderr = child.stderr.take();
-            Ok(SpawnedPlugin {
-                stdin: Box::new(stdin),
-                stdout: Box::new(stdout),
-                stderr: stderr.map(|s| Box::new(s) as BoxAsyncRead),
+            // The command holds the parent's copies of the child's pipe ends;
+            // the plugin's exit reads as end of file only once they are closed.
+            drop(cmd);
+            #[cfg(windows)]
+            return Ok(SpawnedPlugin {
+                stdin: Box::new(host.stdin),
+                stdout: Box::new(host.stdout),
+                stderr: Some(Box::new(host.stderr)),
                 child: Box::new(OsChildHandle(child)),
-            })
+            });
+            #[cfg(not(windows))]
+            {
+                let mut child = child;
+                let stdin = child.stdin.take().ok_or_else(|| {
+                    PluginFailure::SpawnFailed {
+                        reason: "spawned child missing piped stdin".to_owned(),
+                    }
+                    .boxed()
+                })?;
+                let stdout = child.stdout.take().ok_or_else(|| {
+                    PluginFailure::SpawnFailed {
+                        reason: "spawned child missing piped stdout".to_owned(),
+                    }
+                    .boxed()
+                })?;
+                let stderr = child.stderr.take();
+                Ok(SpawnedPlugin {
+                    stdin: Box::new(stdin),
+                    stdout: Box::new(stdout),
+                    stderr: stderr.map(|s| Box::new(s) as BoxAsyncRead),
+                    child: Box::new(OsChildHandle(child)),
+                })
+            }
         })
     }
 }

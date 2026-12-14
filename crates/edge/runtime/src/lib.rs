@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 use std::sync::Arc;
+use std::time::Duration;
 use timbre_kernel::{BoxFuture, Runtime};
 use tokio::sync::watch;
 
@@ -62,19 +63,55 @@ impl TokioRuntime {
         let _ = self.stop.send(true);
     }
 
-    /// Run `future` on a fresh multi-threaded tokio runtime. The binary's
-    /// `main` uses this as its only entry into async code.
+    /// Run `future` on a fresh multi-threaded tokio runtime with the
+    /// default worker count, [`worker_threads`]`(0)`.
     ///
     /// # Errors
     ///
     /// When tokio cannot build the runtime, e.g. the process is out of
     /// threads.
     pub fn block_on<T>(future: impl Future<Output = T>) -> Result<T, std::io::Error> {
+        Self::block_on_with(0, future)
+    }
+
+    /// Run `future` on a fresh multi-threaded tokio runtime with
+    /// [`worker_threads`]`(configured)` workers. The binary's `main` uses
+    /// this as its only entry into async code.
+    ///
+    /// # Errors
+    ///
+    /// When tokio cannot build the runtime, e.g. the process is out of
+    /// threads.
+    pub fn block_on_with<T>(
+        configured: usize,
+        future: impl Future<Output = T>,
+    ) -> Result<T, std::io::Error> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(worker_threads(configured))
             .enable_all()
             .build()?;
         Ok(runtime.block_on(future))
     }
+}
+
+/// Upper bound on the automatic worker count.
+///
+/// Workers only accept connections and move bytes: SQLite, file reads and
+/// transcoding run on the blocking pool. On a 32-core host four workers
+/// served the same throughput and latency as one per core, while 2 fell
+/// behind on four parallel transcodes.
+pub const AUTO_WORKER_LIMIT: usize = 4;
+
+/// The worker count for a configured value: the value itself, or for `0`
+/// one per available core up to [`AUTO_WORKER_LIMIT`].
+#[must_use]
+pub fn worker_threads(configured: usize) -> usize {
+    if configured > 0 {
+        return configured;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(AUTO_WORKER_LIMIT)
 }
 
 #[cfg(unix)]
@@ -101,6 +138,13 @@ impl Runtime for TokioRuntime {
             // panic itself is reported on the thread that caused it.
             let _ = sent.await;
         })
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<()> {
+        // `Sleep` binds to the timer of the runtime current at its creation;
+        // callers may sit on a thread outside it.
+        let _entered = self.handle.enter();
+        Box::pin(tokio::time::sleep(duration))
     }
 
     fn shutdown(&self) -> BoxFuture<()> {
@@ -157,5 +201,20 @@ mod tests {
             assert!(spawned.load(Ordering::SeqCst), "the spawned task ran");
         })
         .expect("the tokio runtime starts");
+    }
+
+    // The executor once started one worker per core: 32 idle threads on a
+    // 32-core host before a single request.
+    #[test]
+    fn the_worker_count_is_bounded_unless_configured() {
+        let workers = |configured| {
+            TokioRuntime::block_on_with(configured, async {
+                tokio::runtime::Handle::current().metrics().num_workers()
+            })
+            .expect("the tokio runtime starts")
+        };
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        assert_eq!(workers(0), cores.min(AUTO_WORKER_LIMIT));
+        assert_eq!(workers(6), 6, "a configured count is used as given");
     }
 }

@@ -39,6 +39,8 @@ enum Message {
     Line(String),
     /// Acknowledged once every line queued before it has been written.
     Flush(SyncSender<()>),
+    /// A line was dropped outside the queue; the count is owed a report.
+    Dropped,
 }
 
 /// The pieces one dropped-lines report needs; shared by the writer thread and
@@ -53,6 +55,10 @@ struct Reporter {
 }
 
 impl Reporter {
+    fn owes(&self) -> bool {
+        self.dropped.load(Ordering::Relaxed) > 0 || self.audit_dropped.load(Ordering::Relaxed) > 0
+    }
+
     /// Report when the sink mutex is free. A sink held by a wedged write
     /// cannot accept anything anyway, so the count stays owed to a later
     /// report instead of hanging the caller past its bound.
@@ -149,6 +155,14 @@ impl Queue {
         })
     }
 
+    /// Wake the writer for a line dropped outside the queue. A full queue
+    /// already has the writer busy; it reports once it catches up.
+    pub(super) fn dropped_elsewhere(&self) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.try_send(Message::Dropped);
+        }
+    }
+
     /// Queue one rendered line. A full queue, or a writer that has died, drops
     /// the line and counts it: the caller never waits on the sink.
     pub(super) fn push(&self, line: String) {
@@ -226,8 +240,19 @@ struct Writer {
 
 impl Writer {
     fn run(&self) {
+        // Caught up with nothing owed, the writer sleeps until the next
+        // message: an idle server must not wake it ten times a second.
+        let mut wait = Some(CAUGHT_UP_AFTER);
         loop {
-            match self.inbox.recv_timeout(CAUGHT_UP_AFTER) {
+            let received = match wait {
+                Some(timeout) => self.inbox.recv_timeout(timeout),
+                None => self
+                    .inbox
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            wait = Some(CAUGHT_UP_AFTER);
+            match received {
                 // A line the sink refused never reached the log: it counts
                 // as dropped like one the queue overflowed.
                 Ok(Message::Line(line)) => {
@@ -240,12 +265,20 @@ impl Writer {
                     // The flusher may have stopped waiting, which leaves nothing owed.
                     let _ = ack.send(());
                 }
-                Err(RecvTimeoutError::Timeout) => self.reporter.report(),
+                Ok(Message::Dropped) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    self.reporter.report();
+                    if !self.reporter.owes() {
+                        wait = None;
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     // Drain what is already queued before the final report, so a
                     // shutdown flush's lines count as delivered, not dropped.
-                    while let Ok(Message::Line(line)) = self.inbox.try_recv() {
-                        if !write_line(&self.reporter.sink, &line) {
+                    while let Ok(message) = self.inbox.try_recv() {
+                        if let Message::Line(line) = message
+                            && !write_line(&self.reporter.sink, &line)
+                        {
                             self.reporter.dropped.fetch_add(1, Ordering::Relaxed);
                         }
                     }

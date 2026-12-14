@@ -213,6 +213,11 @@ impl Ctx {
         self.kernel.runtime().shutdown()
     }
 
+    /// A future resolving once `duration` has passed, on the runtime's timer.
+    pub fn sleep(&self, duration: std::time::Duration) -> BoxFuture<()> {
+        self.kernel.runtime().sleep(duration)
+    }
+
     /// Run the blocking closure `work` off the async path and await its
     /// value. `T` is erased through a one-shot slot so [`Runtime`](crate::Runtime) stays
     /// object-safe; SQLite, file reads and decoding run this way.

@@ -48,12 +48,15 @@ pub struct Config {
 pub struct ServerSection {
     /// Where the database and caches live; default `data`.
     pub data_dir: String,
+    /// Async worker threads; `0` (the default) means one per core, at most 4.
+    pub workers: usize,
 }
 
 impl Default for ServerSection {
     fn default() -> Self {
         ServerSection {
             data_dir: "data".to_owned(),
+            workers: 0,
         }
     }
 }

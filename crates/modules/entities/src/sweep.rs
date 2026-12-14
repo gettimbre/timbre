@@ -5,18 +5,14 @@ use crate::config::{Settings, shared_db};
 use crate::log_events;
 use crate::store::{self, RETENTION_DURABLE, RETENTION_TRANSIENT, sql_err};
 use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use timbre_edge_sqlite::rusqlite::params;
 use timbre_kernel::activity::{Activity, ItemKind};
 use timbre_kernel::entity::EntityKind;
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::MAX_PAGE_LIMIT;
 use timbre_kernel::playlists::Playlists;
-use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
-
-const POLL_SLICE: Duration = Duration::from_millis(250);
+use timbre_kernel::{BoxFuture, Ctx, Fallible, log, run_periodic};
 
 /// Summary counts returned by one sweep pass (used for logging and tests).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,46 +26,32 @@ pub(crate) struct SweepStats {
 /// server shutdown.
 pub(crate) fn sweep_job(ctx: Ctx) -> BoxFuture<Fallible> {
     Box::pin(async move {
-        let holder = crate::state(&ctx)?;
-        let settings = holder.settings();
-        let interval = Duration::from_secs(settings.sweep_interval_secs);
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let shutdown_ctx = ctx.clone();
-        ctx.spawn(Box::pin(async move {
-            shutdown_ctx.shutdown().await;
-            stop_flag.store(true, Ordering::Release);
-        }));
-
-        let work_ctx = ctx.clone();
-        ctx.blocking(move || {
-            let mut last_run = Instant::now();
-            while !stop.load(Ordering::Acquire) {
-                std::thread::sleep(POLL_SLICE);
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                if last_run.elapsed() >= interval {
-                    if let Ok(stats) = run_sweep_once(&work_ctx, settings, now_ms())
-                        && (stats.promoted > 0 || stats.demoted > 0 || stats.evicted > 0)
-                    {
-                        log!(
-                            work_ctx,
-                            info,
-                            log_events::SWEEP_COMPLETED,
-                            promoted = stats.promoted,
-                            demoted = stats.demoted,
-                            evicted = stats.evicted
-                        );
-                    }
-                    last_run = Instant::now();
-                }
-            }
-        })
-        .await?;
-        Ok(())
+        let interval = Duration::from_secs(crate::state(&ctx)?.settings().sweep_interval_secs);
+        run_periodic(
+            &ctx,
+            interval,
+            interval,
+            log_events::SWEEP_FAILED,
+            sweep_pass,
+        )
+        .await
     })
+}
+
+fn sweep_pass(ctx: &Ctx) -> Fallible {
+    let settings = crate::state(ctx)?.settings();
+    let stats = run_sweep_once(ctx, settings, now_ms())?;
+    if stats.promoted > 0 || stats.demoted > 0 || stats.evicted > 0 {
+        log!(
+            ctx,
+            info,
+            log_events::SWEEP_COMPLETED,
+            promoted = stats.promoted,
+            demoted = stats.demoted,
+            evicted = stats.evicted
+        );
+    }
+    Ok(())
 }
 
 /// Execute one deterministic sweep pass across every user in `entities_user_seq`.

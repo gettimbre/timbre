@@ -142,3 +142,46 @@ fn dropped_audit_lines_get_their_own_report() {
         "audit lines are not folded into the generic count: {text}"
     );
 }
+
+// The writer sleeps without a timeout once it has caught up; a warn dropped
+// while it sleeps must still wake it, or the loss is never reported.
+#[test]
+fn a_warn_dropped_while_the_writer_sleeps_is_still_reported() {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered, came_in) = std::sync::mpsc::sync_channel(1);
+    let sink = Shared::default();
+    let kernel = Registry::new().finish(
+        Logger::new(
+            LogFilter::default(),
+            Format::Json,
+            Box::new(Blocked {
+                entered: Some(entered),
+                stop: Arc::clone(&stop),
+                out: sink.clone(),
+            }),
+            fixed,
+        ),
+        Arc::new(crate::ThreadRuntime::new()),
+    );
+    // Long past the writer's catch-up wait, so it is asleep on its queue.
+    std::thread::sleep(Duration::from_millis(400));
+    let holder = {
+        let ctx = Ctx::root(&kernel);
+        std::thread::spawn(move || log!(ctx, warn, GREETED))
+    };
+    came_in
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first warn holds the sink");
+    log!(Ctx::root(&kernel), warn, GREETED);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    holder.join().expect("the first warn is written");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sink.text().contains(r#""event":"kernel.log_dropped""#) {
+        assert!(
+            Instant::now() < deadline,
+            "the drop was never reported: {}",
+            sink.text()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

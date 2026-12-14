@@ -11,6 +11,8 @@ use timbre_edge_fswatch::{Event, Watcher};
 use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
 
 const POLL: Duration = Duration::from_millis(200);
+/// The wait with nothing pending: only the stop flag needs looking at.
+const IDLE_POLL: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 16_384;
 
 pub(crate) fn scan(ctx: Ctx) -> BoxFuture<Fallible> {
@@ -50,7 +52,8 @@ fn watching(ctx: &Ctx, settings: &Settings, stop: &Arc<AtomicBool>) -> Fallible 
     let library = crate::state(ctx)?;
     let mut pending = Pending::default();
     while !stop.load(Ordering::Acquire) {
-        if let Some(event) = watcher.recv_timeout(POLL)?
+        let wait = if pending.is_empty() { IDLE_POLL } else { POLL };
+        if let Some(event) = watcher.recv_timeout(wait)?
             && pending.add(event)
         {
             log!(ctx, warn, WATCH_OVERFLOW);
@@ -76,6 +79,10 @@ struct Pending {
 }
 
 impl Pending {
+    fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.rescan.is_none()
+    }
+
     fn add(&mut self, event: Event) -> bool {
         let now = Instant::now();
         if let Event::Paths(paths) = event {

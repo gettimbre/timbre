@@ -272,7 +272,7 @@ sha256 = "<sha-256 of the binary>"
 
 | Section | Main keys (default) |
 | :--- | :--- |
-| `[server]` | `data_dir` (`data`) |
+| `[server]` | `data_dir` (`data`), `workers` (`0`: one per core, at most 4) |
 | `[log]` | `filter` |
 | `[http]` | `listen` (`127.0.0.1:4533`), `trusted_proxies`, `max_body_bytes`, `max_connections_per_client` (64), `header_read_timeout_ms`, `body_read_timeout_ms`, `handler_timeout_ms`, `guard_timeout_ms`, `send_stall_timeout_ms`, `max_param_pairs` |
 | `[tls]` | `enabled` (false), `mode` (`manual`, `acme`, `self_signed`), `provider` (`auto`), `pq_kx` (`prefer`), `min_version` (`1.3`), `cert_file`, `key_file`, `reload_interval_secs` (60), `hsts`, `self_signed_hosts`, `domains`, `contact`, `challenge` (`tls-alpn-01`, `http-01`), `http_challenge_listen`, `http_redirect` (true), `state_dir`, `renew_before_days` (30) |

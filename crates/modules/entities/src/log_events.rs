@@ -6,6 +6,8 @@ use timbre_kernel::LogEvent;
 pub const SWEEP: LogEvent = LogEvent::new("entities.sweep");
 /// One sweep pass completed across users.
 pub const SWEEP_COMPLETED: LogEvent = LogEvent::new("entities.sweep_completed");
+/// One sweep pass failed; the next pass runs on schedule.
+pub const SWEEP_FAILED: LogEvent = LogEvent::new("entities.sweep_failed");
 /// Per-user provider snapshots purged after `ProviderUnlinked`.
 pub const PROVIDER_PURGED: LogEvent = LogEvent::new("entities.provider_purged");
 /// All entity rows for a removed user purged after `UserRemoved`.

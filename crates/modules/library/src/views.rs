@@ -49,7 +49,9 @@ pub(crate) fn artist(sql: &Connection, id: i64) -> Fallible<Artist> {
     })
 }
 
-pub(crate) const ARTIST_ALBUMS: &str = "SELECT a.id FROM library_albums a WHERE EXISTS(SELECT 1 FROM library_credits c LEFT JOIN library_tracks t ON t.id=c.track_id WHERE c.artist_id=?1 AND coalesce(c.album_id,t.album_id)=a.id) ORDER BY a.order_name,a.id LIMIT ?2 OFFSET ?3";
+// The credited album ids are collected once through the artist index; a
+// correlated EXISTS per album scanned every album of the library instead.
+pub(crate) const ARTIST_ALBUMS: &str = "SELECT a.id FROM library_albums a WHERE a.id IN (SELECT coalesce(c.album_id,t.album_id) FROM library_credits c LEFT JOIN library_tracks t ON t.id=c.track_id WHERE c.artist_id=?1) ORDER BY a.order_name,a.id LIMIT ?2 OFFSET ?3";
 
 pub(crate) fn album(sql: &Connection, id: i64) -> Fallible<Album> {
     let row = one(
@@ -255,4 +257,38 @@ pub(crate) fn source(sql: &Connection, id: i64) -> Fallible<Source> {
         |row| row.get(0),
     )?;
     json::decode(&encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ARTIST_ALBUMS;
+    use timbre_edge_sqlite::rusqlite::Connection;
+
+    // A correlated lookup per album turned every artist page into a pass over
+    // the whole library: 25 ms per artist on a thousand albums.
+    #[test]
+    fn artist_albums_never_scan_every_album() {
+        let sql = Connection::open_in_memory().unwrap();
+        for schema in [
+            include_str!("schema.sql"),
+            include_str!("sync.sql"),
+            include_str!("keys.sql"),
+        ] {
+            sql.execute_batch(schema).unwrap();
+        }
+        let mut plan = sql
+            .prepare(&format!("EXPLAIN QUERY PLAN {ARTIST_ALBUMS}"))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map((1, 50, 0), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            steps
+                .iter()
+                .all(|step| !step.starts_with("SCAN a ") && !step.contains("CORRELATED")),
+            "{steps:?}"
+        );
+    }
 }

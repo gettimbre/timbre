@@ -9,6 +9,8 @@
 
 mod launcher;
 mod loop_task;
+#[cfg(windows)]
+mod pipes;
 
 pub use launcher::{
     BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginConfig, PluginLauncher,

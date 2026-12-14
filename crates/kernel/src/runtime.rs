@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 /// Where the kernel's async work runs. The binary wires one implementation
 /// into the [`Kernel`](crate::Kernel) at `Registry::finish`; the HTTP edge
@@ -19,6 +20,11 @@ pub trait Runtime: Send + Sync {
     /// future resolves after `work` has finished, also when it panics, so
     /// the awaiter never waits forever; anything `work` did is visible to it.
     fn run_blocking(&self, work: Box<dyn FnOnce() + Send>) -> BoxFuture<()>;
+
+    /// A future that resolves once `duration` has passed. Waiting holds no
+    /// thread on a runtime with a timer, so an idle periodic job costs
+    /// nothing between its passes.
+    fn sleep(&self, duration: Duration) -> BoxFuture<()>;
 
     /// A future that resolves when the server is asked to stop, resolved by
     /// every caller at once.
@@ -235,6 +241,10 @@ impl Runtime for ThreadRuntime {
             work();
         });
         Box::pin(slot.wait())
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<()> {
+        self.run_blocking(Box::new(move || std::thread::sleep(duration)))
     }
 
     fn shutdown(&self) -> BoxFuture<()> {

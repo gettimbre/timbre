@@ -104,6 +104,9 @@ fn main() -> ExitCode {
     if let Err(failure) = commands::register(&mut registry) {
         return fatal(&REGISTRATION_FAILED, &*failure);
     }
+    let workers = config
+        .section("server")
+        .map_or(0, |section: ServerSection| section.workers);
     let resources = match runtime_resources(config) {
         Ok(resources) => resources,
         Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
@@ -120,14 +123,17 @@ fn main() -> ExitCode {
     );
     let serving = args.first().is_some_and(|first| first == "serve");
     let outcome: Fallible<ExitCode> = if serving {
-        match timbre_edge_runtime::TokioRuntime::block_on(serve_with(
-            registry,
-            logger,
-            &args,
-            resources,
-            loaded_config_audit.as_ref(),
-            config_source,
-        )) {
+        match timbre_edge_runtime::TokioRuntime::block_on_with(
+            workers,
+            serve_with(
+                registry,
+                logger,
+                &args,
+                resources,
+                loaded_config_audit.as_ref(),
+                config_source,
+            ),
+        ) {
             Ok(outcome) => outcome,
             // The executor itself could not start: no future ran, so the
             // failure is reported without a request context.

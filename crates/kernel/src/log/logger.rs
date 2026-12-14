@@ -145,6 +145,9 @@ impl Logger {
                 } else {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
                 }
+                if let Some(queue) = &self.queue {
+                    queue.dropped_elsewhere();
+                }
             }
             return;
         }
