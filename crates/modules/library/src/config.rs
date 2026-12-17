@@ -8,6 +8,10 @@ use timbre_kernel::{Ctx, Fallible};
 
 #[derive(serde::Deserialize)]
 #[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flat TOML configuration section matching [library] keys directly"
+)]
 pub(crate) struct Settings {
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) scan_on_start: bool,
@@ -18,6 +22,8 @@ pub(crate) struct Settings {
     pub(crate) tags: BTreeMap<String, Vec<String>>,
     /// Directory inside a root that receives archived files; unset disables archiving.
     pub(crate) import_dir: Option<PathBuf>,
+    /// Require `library.read` permission for non-CLI catalog, artwork, folder, and file reads.
+    pub(crate) require_permission: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +37,7 @@ impl Default for Settings {
             append_version_to_title: false,
             tags: BTreeMap::new(),
             import_dir: None,
+            require_permission: false,
         }
     }
 }

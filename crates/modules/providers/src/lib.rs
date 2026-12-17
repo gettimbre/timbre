@@ -11,6 +11,7 @@ mod discovery;
 pub mod failures;
 mod fallback;
 mod flight;
+mod link_state;
 pub mod log_events;
 mod open;
 mod permits;
@@ -26,6 +27,8 @@ mod tests;
 mod tests_art;
 #[cfg(test)]
 mod tests_discovery;
+#[cfg(test)]
+mod tests_link_state;
 #[cfg(test)]
 mod tests_locators;
 #[cfg(test)]
@@ -72,6 +75,7 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
     let core = holder.core();
     let purged = vault::Vault::purge_user(ctx, &signal.user)?;
     core.accounts.remove_user(&signal.user);
+    core.pending_links.remove_user(&signal.user);
     if let Some(cache) = core.snapshots() {
         cache.invalidate_user(&signal.user);
     }

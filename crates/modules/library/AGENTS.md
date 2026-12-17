@@ -15,6 +15,7 @@ watch = true
 scan_workers = 4 # omitted: available parallelism
 art_cache_mb = 1024 # 0 disables caching, not thumbnails
 append_version_to_title = false
+require_permission = false # true: require `library.read` for non-CLI library access
 
 import_dir = "/srv/music/Archive" # optional; must lie inside a root
 
@@ -33,7 +34,11 @@ in `library_track_keys` (migration `3`, backfilled from stored tags) for
 identity. A `scan` that shutdown interrupted leaves a consistent index and
 says so ("Library scan stopped.") instead of claiming a complete pass.
 `library explain <path>` traces the saved grouping key, credits, art,
-lyrics and diagnostics. A user initiating a scan needs `library.scan`. Ignore
+lyrics and diagnostics. A user initiating a scan needs `library.scan`. When
+`require_permission = true`, non-CLI reads of the local catalog, tree, artwork,
+and audio files require `library.read` (admins inherit it automatically; callers
+without it receive empty listings and `403 library.forbidden` on direct item or
+media reads). Ignore
 markers are reported on folders for consumers; they do not hide catalog tracks.
 Artwork rows store hashes and source locators, never image bodies. Originals
 are verified against the scanned hash; stale sources log `library.art_source_stale`.

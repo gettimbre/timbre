@@ -179,6 +179,12 @@ async fn serve_with(
     config_source: &str,
 ) -> Fallible<ExitCode> {
     let runtime = timbre_edge_runtime::TokioRuntime::current();
+    if commands::parse_serve_args(args.get(1..).unwrap_or(&[]))
+        .is_ok_and(|opts| opts.exit_on_stdin_eof)
+        && let Err(cause) = runtime.watch_stdin_eof()
+    {
+        return Ok(fatal_runtime(&cause));
+    }
     let kernel = registry.finish_with_resources(
         logger,
         Arc::clone(&runtime) as Arc<dyn timbre_kernel::Runtime>,
@@ -191,28 +197,16 @@ async fn serve_with(
     audit_loaded_config(&ctx, loaded_config, config_source);
     let dispatched = commands::dispatch(&ctx, &kernel, args).await;
     runtime.trigger_shutdown();
-    // Jobs get the spec's shutdown grace: up to ten seconds to finish their
-    // current work before the process leaves. A job still running after it
-    // is dropped with the runtime; every database write is one transaction,
-    // so nothing is left half-done. The answer says only whether they all
-    // made it, which changes no part of an already-stopped server's exit.
+    // Jobs get the spec's shutdown grace: up to ten seconds to finish before exit.
     let _ = kernel.wait_jobs(std::time::Duration::from_secs(10));
-    // Serving started, so the journal and anything else listening gets its
-    // last pass whether the serve ended cleanly or with a failure.
     ctx.publish(&timbre_kernel::signals::ServerDrained);
     log!(ctx, info, log_events::STOPPED);
     let outcome = commands::classify(&ctx, dispatched);
-    // The last request lines live in the async queue: drain it before the
-    // process moves on to (or returns) its exit code.
     kernel.flush_log();
     match outcome {
         commands::Outcome::Success => Ok(ExitCode::SUCCESS),
         commands::Outcome::Usage => Ok(ExitCode::from(2)),
         commands::Outcome::Reported => Ok(ExitCode::FAILURE),
-        // A serve that fails after `Started` is a startup failure too: the
-        // exit is 1, whatever the binding or serving error was, and its
-        // code reaches the log through the caller's one `command_failed`
-        // line.
         commands::Outcome::Failed(failure) => Err(failure),
     }
 }

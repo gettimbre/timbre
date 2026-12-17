@@ -3,12 +3,103 @@ use crate::search::hydrate_page;
 use crate::store::{all, id, one};
 use crate::views;
 use std::fmt::Write as _;
-use timbre_edge_sqlite::rusqlite::{Connection, params, types::Value};
+use timbre_edge_sqlite::rusqlite::{Connection, Params, params, types::Value};
 use timbre_edge_tags::{Codec, Container};
 use timbre_edge_text::fold;
-use timbre_kernel::catalog::{MediaSource, RandomTracksFilter, Track};
+use timbre_kernel::catalog::{Album, AlbumOrder, MediaSource, RandomTracksFilter, Track};
 use timbre_kernel::page::Window;
 use timbre_kernel::{Fallible, Page};
+
+pub(crate) fn by_ids<T>(
+    sql: &Connection,
+    inputs: &[&str],
+    exists_query: &str,
+    win: Window,
+    read: impl Fn(&Connection, i64) -> Fallible<T>,
+) -> Fallible<Page<T>> {
+    let mut matching = Vec::new();
+    let mut skip = win.offset();
+    for input in inputs {
+        let Ok(row_id) = id(input) else { continue };
+        let exists: bool = one(sql, exists_query, [row_id], |row| row.get(0))?;
+        if !exists {
+            continue;
+        }
+        if skip != 0 {
+            skip -= 1;
+            continue;
+        }
+        matching.push(row_id);
+        if matching.len() > win.count() {
+            break;
+        }
+    }
+    hydrate_page(sql, matching, win, read)
+}
+
+pub(crate) fn ids<T>(
+    sql: &Connection,
+    query: &str,
+    values: impl Params,
+    win: Window,
+    read: impl Fn(&Connection, i64) -> Fallible<T>,
+) -> Fallible<Page<T>> {
+    let matches = all(sql, query, values, |row| row.get(0))?;
+    hydrate_page(sql, matches, win, read)
+}
+
+pub(crate) fn browse(
+    sql: &Connection,
+    order: &AlbumOrder<'_>,
+    win: Window,
+) -> Fallible<Page<Album>> {
+    let page = params![win.limit(), win.skip()];
+    let matches = match order {
+        AlbumOrder::Newest => all(
+            sql,
+            "SELECT id FROM library_albums ORDER BY created DESC,id LIMIT ?1 OFFSET ?2",
+            page,
+            |row| row.get(0),
+        ),
+        AlbumOrder::Name => all(
+            sql,
+            "SELECT id FROM library_albums ORDER BY order_name,id LIMIT ?1 OFFSET ?2",
+            page,
+            |row| row.get(0),
+        ),
+        AlbumOrder::Artist => all(
+            sql,
+            "SELECT id FROM library_albums ORDER BY artist_order,order_name,id LIMIT ?1 OFFSET ?2",
+            page,
+            |row| row.get(0),
+        ),
+        AlbumOrder::Random => all(
+            sql,
+            "SELECT a.id FROM library_albums a CROSS JOIN library_state s ORDER BY (((a.id & 2147483647) * 1103515245 + (s.tree_version & 2147483647) * 12345) & 2147483647),a.id LIMIT ?1 OFFSET ?2",
+            page,
+            |row| row.get(0),
+        ),
+        AlbumOrder::Genre(name) => all(
+            sql,
+            "SELECT a.id FROM library_albums a WHERE EXISTS(SELECT 1 FROM library_tracks t JOIN library_track_genres g ON g.track_id=t.id WHERE t.album_id=a.id AND g.folded_name=?1) ORDER BY a.order_name,a.id LIMIT ?2 OFFSET ?3",
+            params![fold(name), win.limit(), win.skip()],
+            |row| row.get(0),
+        ),
+        AlbumOrder::Year { from, to } => {
+            let order = if from <= to { "ASC" } else { "DESC" };
+            let query = format!(
+                "SELECT id FROM library_albums WHERE year BETWEEN ?1 AND ?2 ORDER BY year {order},id LIMIT ?3 OFFSET ?4"
+            );
+            all(
+                sql,
+                &query,
+                params![from.min(to), from.max(to), win.limit(), win.skip()],
+                |row| row.get(0),
+            )
+        }
+    }?;
+    hydrate_page(sql, matches, win, views::album)
+}
 
 pub(crate) fn tracks_by_genre(sql: &Connection, genre: &str, win: Window) -> Fallible<Page<Track>> {
     let matches = all(

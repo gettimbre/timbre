@@ -26,6 +26,7 @@ pub(crate) struct ArtCache {
 
 impl Artwork for Library {
     fn image(&self, ctx: &Ctx, id: &str, size: Option<u32>) -> Fallible<Image> {
+        self.require_read(ctx)?;
         let (id, hash) = parse_id(id).ok_or_else(|| LibraryFailure::NotFound.boxed())?;
         let shared = shared_db(ctx)?;
         let db = shared.get(ctx)?;

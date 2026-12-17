@@ -44,12 +44,44 @@ use timbre_kernel::library_tree::LibraryTree;
 use timbre_kernel::{Ctx, Fallible, Permission, Port, Registry};
 
 const SCAN_PERMISSION: Permission = Permission::new("library.scan");
+pub(crate) const READ_PERMISSION: Permission = Permission::new("library.read");
 
 #[derive(Default)]
 struct Library {
     scan: Mutex<ScanStatus>,
     art: art::ArtCache,
     settings: OnceLock<Arc<config::Settings>>,
+}
+
+impl Library {
+    /// Whether `ctx` may read the local library catalog, tree, artwork, and
+    /// audio files.
+    ///
+    /// Open by default for single-user deployments. When
+    /// `[library].require_permission = true`, non-CLI callers must carry
+    /// `library.read` (admins receive every registered permission automatically).
+    pub(crate) fn can_read(&self, ctx: &Ctx) -> bool {
+        if self
+            .settings
+            .get()
+            .is_none_or(|settings| !settings.require_permission)
+        {
+            return true;
+        }
+        if ctx.is_cli() {
+            return true;
+        }
+        ctx.principal()
+            .is_some_and(|actor| actor.has(READ_PERMISSION))
+    }
+
+    pub(crate) fn require_read(&self, ctx: &Ctx) -> Fallible {
+        if self.can_read(ctx) {
+            return Ok(());
+        }
+        ctx.deny_permission(READ_PERMISSION);
+        Err(failures::LibraryFailure::Forbidden.boxed())
+    }
 }
 
 impl Port for Library {}
@@ -109,6 +141,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.migration("library", 2, include_str!("sync.sql"))?;
     registry.migration("library", 3, include_str!("keys.sql"))?;
     registry.permission(SCAN_PERMISSION, "Run a library scan")?;
+    registry.permission(READ_PERMISSION, "Read and stream the local music library")?;
     registry.job(log_events::SCAN_RUN, jobs::scan)?;
     registry.job(log_events::WATCH, jobs::watch)?;
     registry.command(

@@ -24,7 +24,11 @@ use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, Kernel, Registry, log};
 /// `kernel.command_taken` when a module holds one of these names,
 /// `kernel.command_invalid` for a malformed name.
 pub(crate) fn register(registry: &mut Registry) -> Fallible {
-    registry.command("serve", "run the server until the stop signal", serve)?;
+    registry.command(
+        "serve",
+        "run the server until the stop signal (--exit-on-stdin-eof for sidecar use)",
+        serve,
+    )?;
     registry.command(
         "init",
         "write a starter config, data directory and optional admin user",
@@ -149,13 +153,44 @@ fn with_database<T>(ctx: &Ctx, read: impl FnOnce(&Database) -> Fallible<T>) -> F
     }
 }
 
+/// Options accepted by `timbre serve`.
+#[derive(Default)]
+pub(crate) struct ServeOptions {
+    pub(crate) exit_on_stdin_eof: bool,
+}
+
+/// Parse flags passed to `timbre serve`.
+pub(crate) fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
+    let mut opts = ServeOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--exit-on-stdin-eof" => opts.exit_on_stdin_eof = true,
+            other => {
+                return Err(format!(
+                    "unknown argument `{other}`; usage: timbre serve [--exit-on-stdin-eof]"
+                ));
+            }
+        }
+    }
+    Ok(opts)
+}
+
 /// The `serve` command as the table knows it. `main` runs it inside the
 /// tokio path -- the kernel must be finished with the serving runtime before
 /// anything is built on it, and that is also the only place `HttpConfig` is
 /// installed -- so reaching this handler without it is a startup bug, not a
 /// serve attempt on the CLI runtime.
-fn serve(ctx: Ctx, _rest: Vec<String>) -> BoxFuture<Fallible> {
+fn serve(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
+        if let Err(reason) = parse_serve_args(&rest) {
+            log!(
+                ctx,
+                error,
+                crate::log_events::USAGE,
+                reason = reason.as_str()
+            );
+            return Err(Box::new(TimbreFailure::Usage) as Box<dyn Failure>);
+        }
         let http = ctx
             .resource::<timbre_edge_http::HttpConfig>()
             .ok_or_else(|| Box::new(TimbreFailure::Runtime) as Box<dyn Failure>)?;

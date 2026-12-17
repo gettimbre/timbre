@@ -6,6 +6,7 @@ use crate::browse;
 use crate::config::Settings;
 use crate::failures::ProvidersFailure;
 use crate::fallback::Fallbacks;
+use crate::link_state::PendingLinks;
 use crate::log_events;
 use crate::open::{self, LocatorCache};
 use crate::permits::StreamPermits;
@@ -40,6 +41,7 @@ pub(crate) struct ProvidersCore {
     pub(crate) locators: LocatorCache,
     pub(crate) art: RemoteArt,
     pub(crate) fallbacks: Fallbacks,
+    pub(crate) pending_links: PendingLinks,
 }
 
 impl ProvidersCore {
@@ -132,12 +134,13 @@ impl Providers for ProvidersService {
     fn begin_link(
         &self,
         _ctx: &Ctx,
-        _user: &UserName,
+        user: &UserName,
         provider: &ProviderId,
         method: Option<&str>,
         redirect_uri: Option<&str>,
     ) -> BoxFuture<Fallible<LinkStart>> {
         let core = Arc::clone(&self.core);
+        let user = user.clone();
         let provider = provider.clone();
         let method = method.map(str::to_owned);
         let redirect_uri = redirect_uri.map(str::to_owned);
@@ -152,9 +155,11 @@ impl Providers for ProvidersService {
                 .boxed());
             }
             let client = core.supervisor.client(&provider)?;
-            client
+            let start = client
                 .begin_link(method.as_deref(), redirect_uri.as_deref(), LINK_TIMEOUT)
-                .await
+                .await?;
+            core.pending_links.record_start(&provider, &user, &start);
+            Ok(start)
         })
     }
 
@@ -170,6 +175,9 @@ impl Providers for ProvidersService {
         let user = user.clone();
         let provider = provider.clone();
         Box::pin(async move {
+            let bound_token =
+                core.pending_links
+                    .verify_completion(&provider, &user, &completion)?;
             let client = core.supervisor.client(&provider)?;
             let completed = client.complete_link(&completion, LINK_TIMEOUT).await?;
             let key_path = core.settings()?.key_file.clone();
@@ -192,6 +200,9 @@ impl Providers for ProvidersService {
             })
             .await??;
 
+            if let Some(token) = bound_token {
+                core.pending_links.consume(&provider, &token);
+            }
             core.accounts
                 .upsert(user.clone(), provider.clone(), completed.display);
             core.locators.invalidate_user_provider(&user, &provider);

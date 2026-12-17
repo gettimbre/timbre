@@ -9,6 +9,9 @@ use timbre_kernel::{Ctx, Fallible, Page, PageRequest, page::Window};
 impl LibraryTree for Library {
     fn roots(&self, ctx: &Ctx, page: PageRequest<'_>) -> Fallible<Page<LibraryRoot>> {
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read(|sql| {
             let roots = all(sql, "SELECT r.id,f.id,r.path FROM library_roots r JOIN library_folders f ON f.root_id=r.id WHERE f.parent_id IS NULL ORDER BY r.ordinal,r.id LIMIT ?1 OFFSET ?2", params![win.limit(), win.skip()], |row| Ok(LibraryRoot { id: row.get::<_, i64>(0)?.to_string(), folder_id: row.get::<_, i64>(1)?.to_string(), path: row_path(row, 2)? }))?;
             Ok(win.page(roots))
@@ -16,6 +19,7 @@ impl LibraryTree for Library {
     }
 
     fn folder(&self, ctx: &Ctx, folder: &str, page: PageRequest<'_>) -> Fallible<Folder> {
+        self.require_read(ctx)?;
         let win = Window::new(page)?;
         let folder = id(folder)?;
         shared_db(ctx)?
@@ -24,6 +28,9 @@ impl LibraryTree for Library {
     }
 
     fn tree_version(&self, ctx: &Ctx) -> Fallible<u64> {
+        if !self.can_read(ctx) {
+            return Ok(0);
+        }
         shared_db(ctx)?.get(ctx)?.read(|sql| {
             one(
                 sql,

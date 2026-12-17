@@ -1,11 +1,9 @@
-use crate::catalog_extra::media_source_from;
+use crate::catalog_extra::{browse, by_ids, ids, media_source_from};
 use crate::config::shared_db;
 use crate::failures::LibraryFailure;
-use crate::search::hydrate_page;
 use crate::store::{all, contained, id, one, open_contained, row_path, unsigned};
 use crate::{Library, catalog_extra, media, scan, search, views};
-use timbre_edge_sqlite::rusqlite::{Connection, Params, params};
-use timbre_edge_text::fold;
+use timbre_edge_sqlite::rusqlite::params;
 use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre,
     KeyedTrack, Lyrics, MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults,
@@ -16,6 +14,9 @@ use timbre_kernel::{Ctx, Fallible, Page, PageRequest, SyncCursor, page::Window};
 impl Catalog for Library {
     fn artists(&self, ctx: &Ctx, page: PageRequest<'_>) -> Fallible<Page<Artist>> {
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read(|sql| {
             ids(
                 sql,
@@ -28,6 +29,7 @@ impl Catalog for Library {
     }
 
     fn artist(&self, ctx: &Ctx, artist: &str, albums: PageRequest<'_>) -> Fallible<ArtistDetail> {
+        self.require_read(ctx)?;
         let win = Window::new(albums)?;
         let artist = id(artist)?;
         shared_db(ctx)?.get(ctx)?.read(|sql| {
@@ -45,6 +47,7 @@ impl Catalog for Library {
     }
 
     fn album(&self, ctx: &Ctx, album: &str, tracks: PageRequest<'_>) -> Fallible<AlbumDetail> {
+        self.require_read(ctx)?;
         let win = Window::new(tracks)?;
         let album = id(album)?;
         shared_db(ctx)?.get(ctx)?.read(|sql| Ok(AlbumDetail {
@@ -54,6 +57,7 @@ impl Catalog for Library {
     }
 
     fn track(&self, ctx: &Ctx, track: &str) -> Fallible<Track> {
+        self.require_read(ctx)?;
         let track = id(track)?;
         shared_db(ctx)?
             .get(ctx)?
@@ -63,6 +67,9 @@ impl Catalog for Library {
     fn tracks(&self, ctx: &Ctx, tracks: &[&str], page: PageRequest<'_>) -> Fallible<Page<Track>> {
         Window::check_limit(tracks.len())?;
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read_transaction(|sql| {
             by_ids(
                 sql,
@@ -80,7 +87,7 @@ impl Catalog for Library {
         tracks: &[&str],
     ) -> Fallible<Vec<(String, std::time::Duration)>> {
         Window::check_limit(tracks.len())?;
-        if tracks.is_empty() {
+        if tracks.is_empty() || !self.can_read(ctx) {
             return Ok(Vec::new());
         }
         shared_db(ctx)?.get(ctx)?.read_transaction(|sql| {
@@ -114,6 +121,9 @@ impl Catalog for Library {
     ) -> Fallible<Page<Album>> {
         Window::check_limit(albums.len())?;
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read_transaction(|sql| {
             by_ids(
                 sql,
@@ -133,6 +143,9 @@ impl Catalog for Library {
     ) -> Fallible<Page<Artist>> {
         Window::check_limit(artists.len())?;
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read_transaction(|sql| {
             by_ids(
                 sql,
@@ -151,6 +164,9 @@ impl Catalog for Library {
         page: PageRequest<'_>,
     ) -> Fallible<Page<Album>> {
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?
             .get(ctx)?
             .read(|sql| browse(sql, &order, win))
@@ -158,6 +174,9 @@ impl Catalog for Library {
 
     fn genres(&self, ctx: &Ctx, page: PageRequest<'_>) -> Fallible<Page<Genre>> {
         let win = Window::new(page)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?.get(ctx)?.read(|sql| {
             let genres = all(sql, "SELECT g.name,count(DISTINCT t.album_id),count(*) FROM library_track_genres g JOIN library_tracks t ON t.id=g.track_id GROUP BY g.folded_name,g.name ORDER BY g.folded_name,g.name LIMIT ?1 OFFSET ?2", params![win.limit(), win.skip()], |row| Ok(Genre { name: row.get(0)?, album_count: unsigned(row, 1)?, track_count: unsigned(row, 2)? }))?;
             Ok(win.page(genres))
@@ -172,6 +191,9 @@ impl Catalog for Library {
         offset: usize,
     ) -> Fallible<Page<Track>> {
         let win = Window::from_offset(count, offset)?;
+        if !self.can_read(ctx) {
+            return Ok(win.page(Vec::new()));
+        }
         shared_db(ctx)?
             .get(ctx)?
             .read(|sql| catalog_extra::tracks_by_genre(sql, genre, win))
@@ -184,6 +206,9 @@ impl Catalog for Library {
         limit: usize,
     ) -> Fallible<Vec<Track>> {
         Window::check_limit(limit)?;
+        if !self.can_read(ctx) {
+            return Ok(Vec::new());
+        }
         shared_db(ctx)?
             .get(ctx)?
             .read(|sql| catalog_extra::random_tracks(sql, filter, limit))
@@ -195,6 +220,7 @@ impl Catalog for Library {
         artist_id: &str,
         page: PageRequest<'_>,
     ) -> Fallible<Page<Track>> {
+        self.require_read(ctx)?;
         let win = Window::new(page)?;
         shared_db(ctx)?
             .get(ctx)?
@@ -202,17 +228,23 @@ impl Catalog for Library {
     }
 
     fn search(&self, ctx: &Ctx, query: &str, windows: SearchWindows) -> Fallible<SearchResults> {
-        let pages = [
-            Window::from_offset(windows.artists.count, windows.artists.offset)?,
-            Window::from_offset(windows.albums.count, windows.albums.offset)?,
-            Window::from_offset(windows.tracks.count, windows.tracks.offset)?,
-        ];
+        let artists_win = Window::from_offset(windows.artists.count, windows.artists.offset)?;
+        let albums_win = Window::from_offset(windows.albums.count, windows.albums.offset)?;
+        let tracks_win = Window::from_offset(windows.tracks.count, windows.tracks.offset)?;
+        if !self.can_read(ctx) {
+            return Ok(SearchResults {
+                artists: artists_win.page(Vec::new()),
+                albums: albums_win.page(Vec::new()),
+                tracks: tracks_win.page(Vec::new()),
+            });
+        }
         shared_db(ctx)?
             .get(ctx)?
-            .read(|sql| search::find(sql, query, pages))
+            .read(|sql| search::find(sql, query, [artists_win, albums_win, tracks_win]))
     }
 
     fn lyrics(&self, ctx: &Ctx, track: &str, page: PageRequest<'_>) -> Fallible<Page<Lyrics>> {
+        self.require_read(ctx)?;
         let track = id(track)?;
         let win = Window::new(page)?;
         shared_db(ctx)?
@@ -221,6 +253,7 @@ impl Catalog for Library {
     }
 
     fn media_source(&self, ctx: &Ctx, track: &str) -> Fallible<MediaSource> {
+        self.require_read(ctx)?;
         let track = id(track)?;
         let live_roots = crate::store::active_roots(self.settings.get());
         let (properties, paths) = shared_db(ctx)?.get(ctx)?.read(|sql| {
@@ -239,6 +272,7 @@ impl Catalog for Library {
     }
 
     fn open_media(&self, ctx: &Ctx, track: &str) -> Fallible<OpenedMedia> {
+        self.require_read(ctx)?;
         let track = id(track)?;
         let live_roots = crate::store::active_roots(self.settings.get());
         let (properties, paths) = shared_db(ctx)?.get(ctx)?.read(|sql| {
@@ -260,6 +294,9 @@ impl Catalog for Library {
     }
 
     fn scan_status(&self, ctx: &Ctx) -> Fallible<ScanStatus> {
+        if !self.can_read(ctx) {
+            return Ok(ScanStatus::default());
+        }
         scan::status(self, ctx)
     }
 
@@ -276,6 +313,25 @@ impl Catalog for Library {
 
     fn sync_since(&self, ctx: &Ctx, cursor: SyncCursor, limit: usize) -> Fallible<CatalogSyncPage> {
         crate::sync_read::check_sync_args(cursor, limit)?;
+        if !self.can_read(ctx) {
+            let reset_required = match cursor {
+                SyncCursor::Bootstrap {
+                    after_seq,
+                    snapshot_seq,
+                } => after_seq > 0 || snapshot_seq > 0,
+                SyncCursor::Delta(since) => since > 0,
+            };
+            return Ok(CatalogSyncPage {
+                latest_seq: 0,
+                next_cursor: SyncCursor::START,
+                has_more: false,
+                reset_required,
+                artists: Vec::new(),
+                albums: Vec::new(),
+                tracks: Vec::new(),
+                tombstones: Vec::new(),
+            });
+        }
         shared_db(ctx)?
             .get(ctx)?
             .read_transaction(|sql| crate::sync_read::sync_since(sql, cursor, limit))
@@ -288,7 +344,7 @@ impl Catalog for Library {
         values: &[&str],
     ) -> Fallible<Vec<KeyedTrack>> {
         Window::check_limit(values.len())?;
-        if values.is_empty() {
+        if values.is_empty() || !self.can_read(ctx) {
             return Ok(Vec::new());
         }
         shared_db(ctx)?
@@ -307,91 +363,4 @@ impl Catalog for Library {
     fn index_imported(&self, ctx: &Ctx, path: &std::path::Path) -> Fallible<Option<String>> {
         crate::imports::index(ctx, &crate::state(ctx)?, path)
     }
-}
-
-fn by_ids<T>(
-    sql: &Connection,
-    inputs: &[&str],
-    exists_query: &str,
-    win: Window,
-    read: impl Fn(&Connection, i64) -> Fallible<T>,
-) -> Fallible<Page<T>> {
-    let mut matching = Vec::new();
-    let mut skip = win.offset();
-    for input in inputs {
-        let Ok(row_id) = id(input) else { continue };
-        let exists: bool = one(sql, exists_query, [row_id], |row| row.get(0))?;
-        if !exists {
-            continue;
-        }
-        if skip != 0 {
-            skip -= 1;
-            continue;
-        }
-        matching.push(row_id);
-        if matching.len() > win.count() {
-            break;
-        }
-    }
-    hydrate_page(sql, matching, win, read)
-}
-
-fn ids<T>(
-    sql: &Connection,
-    query: &str,
-    values: impl Params,
-    win: Window,
-    read: impl Fn(&Connection, i64) -> Fallible<T>,
-) -> Fallible<Page<T>> {
-    let matches = all(sql, query, values, |row| row.get(0))?;
-    hydrate_page(sql, matches, win, read)
-}
-
-fn browse(sql: &Connection, order: &AlbumOrder<'_>, win: Window) -> Fallible<Page<Album>> {
-    let page = params![win.limit(), win.skip()];
-    let matches = match order {
-        AlbumOrder::Newest => all(
-            sql,
-            "SELECT id FROM library_albums ORDER BY created DESC,id LIMIT ?1 OFFSET ?2",
-            page,
-            |row| row.get(0),
-        ),
-        AlbumOrder::Name => all(
-            sql,
-            "SELECT id FROM library_albums ORDER BY order_name,id LIMIT ?1 OFFSET ?2",
-            page,
-            |row| row.get(0),
-        ),
-        AlbumOrder::Artist => all(
-            sql,
-            "SELECT id FROM library_albums ORDER BY artist_order,order_name,id LIMIT ?1 OFFSET ?2",
-            page,
-            |row| row.get(0),
-        ),
-        AlbumOrder::Random => all(
-            sql,
-            "SELECT a.id FROM library_albums a CROSS JOIN library_state s ORDER BY (((a.id & 2147483647) * 1103515245 + (s.tree_version & 2147483647) * 12345) & 2147483647),a.id LIMIT ?1 OFFSET ?2",
-            page,
-            |row| row.get(0),
-        ),
-        AlbumOrder::Genre(name) => all(
-            sql,
-            "SELECT a.id FROM library_albums a WHERE EXISTS(SELECT 1 FROM library_tracks t JOIN library_track_genres g ON g.track_id=t.id WHERE t.album_id=a.id AND g.folded_name=?1) ORDER BY a.order_name,a.id LIMIT ?2 OFFSET ?3",
-            params![fold(name), win.limit(), win.skip()],
-            |row| row.get(0),
-        ),
-        AlbumOrder::Year { from, to } => {
-            let order = if from <= to { "ASC" } else { "DESC" };
-            let query = format!(
-                "SELECT id FROM library_albums WHERE year BETWEEN ?1 AND ?2 ORDER BY year {order},id LIMIT ?3 OFFSET ?4"
-            );
-            all(
-                sql,
-                &query,
-                params![from.min(to), from.max(to), win.limit(), win.skip()],
-                |row| row.get(0),
-            )
-        }
-    }?;
-    hydrate_page(sql, matches, win, views::album)
 }

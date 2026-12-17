@@ -63,6 +63,40 @@ impl TokioRuntime {
         let _ = self.stop.send(true);
     }
 
+    /// Trigger graceful shutdown as soon as standard input reaches EOF or errors.
+    ///
+    /// Uses a detached OS thread rather than tokio's blocking pool so an open
+    /// pipe never delays runtime teardown on Ctrl-C or SIGTERM.
+    ///
+    /// # Errors
+    ///
+    /// When the OS refuses to spawn the watcher thread.
+    pub fn watch_stdin_eof(self: &Arc<Self>) -> Result<(), std::io::Error> {
+        self.watch_reader_eof(std::io::stdin())
+    }
+
+    fn watch_reader_eof(
+        self: &Arc<Self>,
+        mut reader: impl std::io::Read + Send + 'static,
+    ) -> Result<(), std::io::Error> {
+        let runtime = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("timbre-stdin-eof".to_owned())
+            .spawn(move || {
+                let mut buf = [0_u8; 64];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+                runtime.trigger_shutdown();
+            })?;
+        Ok(())
+    }
+
     /// Run `future` on a fresh multi-threaded tokio runtime with the
     /// default worker count, [`worker_threads`]`(0)`.
     ///
@@ -216,5 +250,19 @@ mod tests {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         assert_eq!(workers(0), cores.min(AUTO_WORKER_LIMIT));
         assert_eq!(workers(6), 6, "a configured count is used as given");
+    }
+
+    #[test]
+    fn watch_reader_eof_triggers_shutdown_when_pipe_closes() {
+        TokioRuntime::block_on(async {
+            let runtime = TokioRuntime::current();
+            runtime
+                .watch_reader_eof(std::io::Cursor::new(b"ignore-bytes".to_vec()))
+                .expect("watcher spawns");
+            tokio::time::timeout(Duration::from_secs(5), runtime.shutdown())
+                .await
+                .expect("EOF resolves shutdown promptly");
+        })
+        .expect("the tokio runtime starts");
     }
 }
