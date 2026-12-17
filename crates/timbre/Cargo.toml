@@ -85,7 +85,7 @@ required-features = ["activity", "api", "auth", "entities", "library", "mirror",
 [[test]]
 name = "fallback"
 path = "tests/fallback/main.rs"
-required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "stream"]
+required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "radio", "stream"]
 
 [[test]]
 name = "provider_setup"
