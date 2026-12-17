@@ -50,9 +50,13 @@ playlist parser to `fuzz/` (`radio_playlist`, `icy_deinterleave`).
 
 ## Ports
 
-- Provides `timbre_kernel::radio::Radio`.
+- Provides `timbre_kernel::radio::Radio` and `timbre_kernel::radio::AutoRadio`
+  (multi-source Auto-Radio sessions with deduplication, artist spacing,
+  version hygiene, live taste drift, and upstream station feedback forwarding).
 - Uses `timbre_edge_sqlite::SharedDatabase`, `timbre_edge_config::Config`,
-  `timbre_edge_crypto` for station ids and `timbre_edge_fetch::Fetcher`.
+  `timbre_edge_crypto` for station ids, `timbre_edge_fetch::Fetcher`, and
+  optionally reads `Catalog`, `Entities`, `Providers`, `ProviderDiscovery`, and
+  `PlaybackFallback` ports for Auto-Radio.
 - `RadioFetchPolicyOverride` is a test-only resource replacing the upstream
   fetch policy.
 
@@ -65,7 +69,8 @@ None.
 `radio.station_created`, `radio.station_updated`, `radio.station_deleted`,
 `radio.listener_joined`, `radio.listener_left`, `radio.overloaded`,
 `radio.upstream_started`, `radio.upstream_connected`, `radio.upstream_failed`,
-`radio.upstream_reconnecting`, `radio.upstream_stopped`, `radio.title_changed`.
+`radio.upstream_reconnecting`, `radio.upstream_stopped`, `radio.title_changed`,
+`radio.auto_started`, `radio.auto_batch`, `radio.auto_feedback`.
 
 ## Failures
 

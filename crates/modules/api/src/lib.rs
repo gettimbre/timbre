@@ -17,6 +17,7 @@ mod providers;
 mod providers_discovery;
 mod providers_setup;
 mod radio;
+mod radio_auto;
 mod stream;
 mod support;
 mod sync;
@@ -189,7 +190,8 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     (Method::Get, "/api/v1/playlists/{id}", playlists::get),
     (Method::Patch, "/api/v1/playlists/{id}", playlists::update),
     (Method::Delete, "/api/v1/playlists/{id}", playlists::delete),
-    // Internet radio.
+    // Internet radio and Auto-Radio.
+    (Method::Post, "/api/v1/radio/auto", radio_auto::step),
     (Method::Get, "/api/v1/radio/stations", radio::list),
     (Method::Post, "/api/v1/radio/stations", radio::create),
     (Method::Get, "/api/v1/radio/stations/{id}", radio::get),

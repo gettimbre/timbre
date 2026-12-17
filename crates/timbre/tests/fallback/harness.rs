@@ -283,7 +283,17 @@ impl Stack {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Response {
-        let matched = match self.kernel.find_route(method, path) {
+        let (clean_path, raw_query) = path.split_once('?').unwrap_or((path, ""));
+        let query: Vec<(String, String)> = if raw_query.is_empty() {
+            Vec::new()
+        } else {
+            raw_query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        };
+        let matched = match self.kernel.find_route(method, clean_path) {
             RouteMatch::Found(m) => Some(m),
             _ => None,
         }
@@ -299,10 +309,10 @@ impl Stack {
         );
         let req = Request {
             method,
-            path: path.to_owned(),
+            path: clean_path.to_owned(),
             param: matched.param().map(str::to_owned),
             params: matched.params().to_vec(),
-            query: Vec::new(),
+            query,
             headers: all,
             peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000),
             client: IpAddr::V4(Ipv4Addr::LOCALHOST),

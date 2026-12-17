@@ -46,7 +46,9 @@ struct RawSection {
     snapshot_cache_entries: Option<usize>,
     max_streams_per_user: Option<usize>,
     fallback_enabled: Option<bool>,
+    smart_resolver_enabled: Option<bool>,
     fallback_order: Vec<String>,
+    source_priority: Vec<String>,
     plugins: BTreeMap<String, RawPluginSection>,
 }
 
@@ -94,8 +96,15 @@ pub(crate) struct Settings {
     /// Play a remote track from the library or another provider when its
     /// own source cannot deliver full audio.
     pub(crate) fallback_enabled: bool,
+    /// Proactively upgrade playback to a strictly higher-priority source
+    /// (`Local (FLAC/ALAC > lossy) -> Lossless providers -> others`).
+    pub(crate) smart_resolver_enabled: bool,
     /// Providers tried first for a fallback, in this order.
     pub(crate) fallback_order: Vec<ProviderId>,
+    /// Optional explicit Smart Source Resolver upgrade ladder; when empty,
+    /// the default lossless-first ladder (`tidal`, `qobuz` > `yandex` > others)
+    /// applies.
+    pub(crate) source_priority: Vec<ProviderId>,
     pub(crate) plugins: Vec<PluginEntry>,
 }
 
@@ -116,7 +125,9 @@ impl Settings {
                 snapshot_cache_entries: DEFAULT_SNAPSHOT_CACHE_ENTRIES,
                 max_streams_per_user: DEFAULT_MAX_STREAMS_PER_USER,
                 fallback_enabled: true,
+                smart_resolver_enabled: true,
                 fallback_order: Vec::new(),
+                source_priority: Vec::new(),
                 plugins: Vec::new(),
             });
         };
@@ -153,18 +164,8 @@ impl Settings {
             .boxed());
         }
 
-        let mut fallback_order = Vec::with_capacity(raw.fallback_order.len());
-        for raw_id in &raw.fallback_order {
-            let id = ProviderId::parse(raw_id).map_err(|_| {
-                ProvidersFailure::InvalidConfig(format!(
-                    "[providers].fallback_order has invalid provider id `{raw_id}`"
-                ))
-                .boxed()
-            })?;
-            if !fallback_order.contains(&id) {
-                fallback_order.push(id);
-            }
-        }
+        let fallback_order = parse_provider_list(&raw.fallback_order, "fallback_order")?;
+        let source_priority = parse_provider_list(&raw.source_priority, "source_priority")?;
 
         let config_dir = config.path().and_then(Path::parent);
         let mut plugins = Vec::with_capacity(raw.plugins.len());
@@ -180,10 +181,28 @@ impl Settings {
             snapshot_cache_entries,
             max_streams_per_user,
             fallback_enabled: raw.fallback_enabled.unwrap_or(true),
+            smart_resolver_enabled: raw.smart_resolver_enabled.unwrap_or(true),
             fallback_order,
+            source_priority,
             plugins,
         })
     }
+}
+
+fn parse_provider_list(raw: &[String], key: &str) -> Fallible<Vec<ProviderId>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for raw_id in raw {
+        let id = ProviderId::parse(raw_id).map_err(|_| {
+            ProvidersFailure::InvalidConfig(format!(
+                "[providers].{key} has invalid provider id `{raw_id}`"
+            ))
+            .boxed()
+        })?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// A relative `binary` is read from the config file's directory, so the

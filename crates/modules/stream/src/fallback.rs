@@ -59,7 +59,10 @@ where
         return own.await;
     };
     if let Some(known) = fb.port.cached(&fb.user, track) {
-        return serve_or_forget(&fb, track, serve(known).await, None);
+        match serve(known).await {
+            Ok(served) => return Ok(served),
+            Err(_) => fb.port.forget(&fb.user, track),
+        }
     }
     let started = Instant::now();
     if fb.port.skips_own(&fb.user, track)
@@ -68,6 +71,15 @@ where
         logged(ctx, track, &found, started);
         // The refusal may be stale, so a fallback that fails to play still
         // leaves the own source its turn.
+        match serve(found).await {
+            Ok(served) => return Ok(served),
+            Err(_) => fb.port.forget(&fb.user, track),
+        }
+    }
+    if let Ok(Some(found)) = fb.port.resolve_preferred(ctx, &fb.user, track).await {
+        logged(ctx, track, &found, started);
+        // Smart Source Resolver: if the higher-priority source fails or times
+        // out, forget it and immediately fall back to the original source.
         match serve(found).await {
             Ok(served) => return Ok(served),
             Err(_) => fb.port.forget(&fb.user, track),

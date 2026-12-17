@@ -76,7 +76,7 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
         cache.invalidate_user(&signal.user);
     }
     core.locators.invalidate_user(&signal.user);
-    core.fallbacks.forget_user(&signal.user);
+    core.fallbacks.purge_user(ctx, &signal.user);
     if purged > 0 {
         log!(
             ctx,
@@ -102,6 +102,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     registry.migration("providers", 1, include_str!("schema.sql"))?;
     registry.migration("providers", 2, include_str!("schema_2.sql"))?;
+    registry.migration("providers", 3, include_str!("schema_3.sql"))?;
     registry.permission(
         MANAGE,
         "Change provider plugin settings and turn plugins on or off",

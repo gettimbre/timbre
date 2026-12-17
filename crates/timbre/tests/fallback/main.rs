@@ -7,6 +7,7 @@
     reason = "integration fixture setup failures must fail the test loudly"
 )]
 
+mod auto_radio;
 mod harness;
 
 use harness::{Extra, Stack, drain, fixture_pattern_byte, header};
@@ -292,6 +293,74 @@ fn a_relinked_account_asks_its_own_source_again() {
         assert_eq!(third.status, 200);
         assert_eq!(header(&third, SOURCE).as_deref(), Some("backup"));
         assert_eq!(stack.locates("preview3"), 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn smart_resolver_upgrades_playable_remote_track_to_local_flac_before_providers() {
+    TokioRuntime::block_on(async {
+        let stack = Stack::new(
+            "smart-local",
+            "",
+            &[Extra {
+                id: "tidal",
+                alt: "plays",
+                requires_account: false,
+                search_delay_ms: 0,
+            }],
+        )
+        .await;
+        let file = stack
+            .add_local(
+                "Fixture Artist/Fixture Album/01.flac",
+                &[
+                    ("TITLE", "Fixture Track One"),
+                    ("ARTIST", "Fixture Artist"),
+                    ("ALBUM", "Fixture Album"),
+                    ("ISRC", "USFXT2600001"),
+                ],
+            )
+            .await;
+
+        let resp = stack
+            .send(Method::Get, "/api/v1/stream/fixture~t1", &[], b"")
+            .await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(header(&resp, SOURCE).as_deref(), Some("library"));
+        assert_eq!(drain(resp.body).await, file);
+        assert_eq!(stack.searches("tidal"), 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn smart_resolver_upgrades_to_lossless_provider_and_falls_back_to_origin_on_miss() {
+    TokioRuntime::block_on(async {
+        let stack = Stack::new(
+            "smart-remote",
+            "",
+            &[Extra {
+                id: "tidal",
+                alt: "plays",
+                requires_account: false,
+                search_delay_ms: 0,
+            }],
+        )
+        .await;
+
+        let upgraded = stack
+            .send(Method::Head, "/api/v1/stream/fixture~t1", &[], b"")
+            .await;
+        assert_eq!(upgraded.status, 200);
+        assert_eq!(header(&upgraded, SOURCE).as_deref(), Some("tidal"));
+
+        // `t3` is not in tidal's search catalog: falls back cleanly to `fixture`.
+        let origin = stack
+            .send(Method::Head, "/api/v1/stream/fixture~t3", &[], b"")
+            .await;
+        assert_eq!(origin.status, 200);
+        assert_eq!(header(&origin, SOURCE), None);
     })
     .unwrap();
 }

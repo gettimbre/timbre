@@ -88,6 +88,22 @@ pub trait PlaybackFallback: Port {
         track: &EntityRef,
     ) -> BoxFuture<Fallible<Option<ResolvedFallback>>>;
 
+    /// Smart Source Resolver: proactively find a strictly higher-priority
+    /// source for `track` (Local FLAC/ALAC > Local lossy > Lossless providers >
+    /// lower-tier providers) before playing from the track's own provider.
+    ///
+    /// Returns `Ok(None)` when smart resolution is disabled, `track` already
+    /// comes from the highest available tier, or no strictly better match
+    /// exists.
+    fn resolve_preferred(
+        &self,
+        _ctx: &Ctx,
+        _user: &UserName,
+        _track: &EntityRef,
+    ) -> BoxFuture<Fallible<Option<ResolvedFallback>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Drop the remembered fallback of `(user, track)` after it failed to play.
     fn forget(&self, user: &UserName, track: &EntityRef);
 }

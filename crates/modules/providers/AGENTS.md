@@ -19,11 +19,17 @@ account-scoped items) in a 512 MiB disk LRU.
   switches), `PlaybackFallback` (see below)
 - Reads optionally: `Catalog` and `Entities` for fallback matching
 
-## Playback fallback
+## Playback fallback and Smart Source Resolver
 
-`[providers] fallback_enabled` (default `true`) and `fallback_order`
-(provider ids tried first, the rest follow by id). When a remote track's
-own source refuses it before audio is sent (`providers.track_unavailable`,
+`[providers] fallback_enabled` (default `true`), `smart_resolver_enabled`
+(default `true`), `fallback_order` (reactive fallback order), and
+`source_priority` (explicit proactive upgrade ladder). By default, Smart
+Source Resolver prefers `Local (FLAC/ALAC > lossy)` -> `Lossless providers
+(tidal, qobuz)` -> `yandex` -> other connected providers, with instant
+transparent fallback to the track's own source if an upgraded source fails
+or misses. Resolved matches are cached in memory and persisted in SQLite
+(`providers_resolver_cache`) with TTL and automatic config-hash invalidation.
+When a remote track's own source refuses it before audio is sent (`providers.track_unavailable`,
 `providers.unavailable`, `providers.upstream_error`, `plugin.unavailable`,
 `plugin.failed`, `plugin.timeout`, `plugin.io_error`, a `502`
 `plugin.rpc_error`, or a direct `fetch.*` connect, TLS, timeout, upstream,

@@ -1,12 +1,16 @@
-//! Playback fallback for remote tracks whose own source cannot deliver full
-//! audio, with a per-user memory of what was resolved.
+//! Smart Source Resolver and playback fallback for remote tracks, with
+//! in-memory single-flight deduplication and persistent SQLite caching
+//! (`providers_resolver_cache`).
 //!
 //! Players send a decision, a `HEAD` and many range requests for one track;
 //! the first of them resolves and the rest reuse the answer, so every
 //! request of one playback reads the same bytes.
 
+mod cache_db;
 mod latin;
 mod matching;
+mod priority;
+mod race;
 mod resolve;
 
 use crate::failures::{TRACK_UNAVAILABLE, UNAVAILABLE, UPSTREAM_ERROR};
@@ -22,7 +26,7 @@ use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::{PlaybackFallback, ResolvedFallback};
 use timbre_kernel::{BoxFuture, Ctx, Failure, FailureCode, Fallible};
 
-/// How long a found fallback is reused.
+/// How long a found fallback or upgrade is reused.
 const FOUND_TTL: Duration = Duration::from_mins(30);
 /// How long a miss stops new searches for the same track.
 const MISS_TTL: Duration = Duration::from_secs(60);
@@ -69,11 +73,14 @@ struct Remembered {
     until: Instant,
 }
 
-/// Remembered fallbacks and the searches in flight.
+/// Remembered fallbacks, preferred-source miss guards, and searches in flight.
 #[derive(Default)]
 pub(crate) struct Fallbacks {
     remembered: Mutex<HashMap<Key, Remembered>>,
+    preferred_misses: Mutex<HashMap<Key, Instant>>,
+    bypass_db: Mutex<HashMap<Key, Instant>>,
     flight: SingleFlight<Key, Option<ResolvedFallback>>,
+    preferred_flight: SingleFlight<Key, Option<ResolvedFallback>>,
     refused: Mutex<HashMap<(UserName, ProviderId), Refusal>>,
 }
 
@@ -103,6 +110,10 @@ impl Fallbacks {
         if guard.len() >= MAX_ENTRIES {
             guard.clear();
         }
+        self.bypass_db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
         guard.insert(
             key,
             Remembered {
@@ -112,16 +123,64 @@ impl Fallbacks {
         );
     }
 
+    fn is_preferred_miss(&self, key: &Key) -> bool {
+        self.preferred_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|&until| Instant::now() < until)
+    }
+
+    fn remember_preferred_miss(&self, key: Key) {
+        let now = Instant::now();
+        let mut guard = self
+            .preferred_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.len() >= MAX_ENTRIES {
+            guard.retain(|_, until| now < *until);
+        }
+        if guard.len() >= MAX_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, now.checked_add(MISS_TTL).unwrap_or(now));
+    }
+
+    fn db_bypassed(&self, key: &Key) -> bool {
+        self.bypass_db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|&until| Instant::now() < until)
+    }
+
     fn forget(&self, key: &Key) {
         self.remembered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(key);
+        self.preferred_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key);
+        let now = Instant::now();
+        self.bypass_db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), now.checked_add(FOUND_TTL).unwrap_or(now));
     }
 
-    /// Forget every answer and refusal of `user`.
+    /// Forget every in-memory answer and refusal of `user`.
     pub(crate) fn forget_user(&self, user: &UserName) {
         self.remembered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, _), _| owner != user);
+        self.preferred_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, _), _| owner != user);
+        self.bypass_db
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(owner, _), _| owner != user);
@@ -129,6 +188,24 @@ impl Fallbacks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(owner, _), _| owner != user);
+    }
+
+    /// Purge in-memory and persistent SQLite matches for `user`.
+    pub(crate) fn purge_user(&self, ctx: &Ctx, user: &UserName) {
+        self.forget_user(user);
+        cache_db::delete_user_sync(ctx, user);
+    }
+
+    /// Clear every in-memory cached resolution after provider configuration changes.
+    pub(crate) fn clear_all(&self) {
+        self.remembered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.preferred_misses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// `track`'s own source refused `user`'s account as preview only.
@@ -176,6 +253,11 @@ fn enabled(core: &ProvidersCore) -> bool {
         .is_ok_and(|settings| settings.fallback_enabled)
 }
 
+fn smart_enabled(core: &ProvidersCore) -> bool {
+    core.settings()
+        .is_ok_and(|settings| settings.fallback_enabled && settings.smart_resolver_enabled)
+}
+
 impl PlaybackFallback for ProvidersService {
     fn applies_to(&self, failure: &dyn Failure) -> bool {
         if !enabled(&self.core) {
@@ -221,27 +303,84 @@ impl PlaybackFallback for ProvidersService {
             if let Some(Recalled(found)) = core.fallbacks.recall(&key) {
                 return Ok(found);
             }
-            let leader_core = Arc::clone(&core);
-            let leader_ctx = ctx.clone();
-            let leader_key = key.clone();
-            core.fallbacks
-                .flight
-                .run(&ctx, key, move || {
-                    Box::pin(async move {
-                        let (user, track) = &leader_key;
-                        let found =
-                            resolve::resolve(&leader_core, &leader_ctx, user, track).await?;
-                        leader_core
-                            .fallbacks
-                            .remember(leader_key.clone(), found.clone());
-                        Ok(found)
-                    })
-                })
-                .await
+            run_resolution(&core, &ctx, key, false).await
+        })
+    }
+
+    fn resolve_preferred(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        track: &EntityRef,
+    ) -> BoxFuture<Fallible<Option<ResolvedFallback>>> {
+        let core = Arc::clone(&self.core);
+        let ctx = ctx.clone();
+        let key = (user.clone(), track.clone());
+        Box::pin(async move {
+            if !smart_enabled(&core) {
+                return Ok(None);
+            }
+            if let Some(Recalled(Some(hit))) = core.fallbacks.recall(&key) {
+                return Ok(Some(hit));
+            }
+            if core.fallbacks.is_preferred_miss(&key) {
+                return Ok(None);
+            }
+            run_resolution(&core, &ctx, key, true).await
         })
     }
 
     fn forget(&self, user: &UserName, track: &EntityRef) {
         self.core.fallbacks.forget(&(user.clone(), track.clone()));
     }
+}
+
+async fn run_resolution(
+    core: &Arc<ProvidersCore>,
+    ctx: &Ctx,
+    key: Key,
+    preferred_only: bool,
+) -> Fallible<Option<ResolvedFallback>> {
+    let leader_core = Arc::clone(core);
+    let leader_ctx = ctx.clone();
+    let leader_key = key.clone();
+    let flight = if preferred_only {
+        &core.fallbacks.preferred_flight
+    } else {
+        &core.fallbacks.flight
+    };
+    flight
+        .run(ctx, key, move || {
+            Box::pin(async move {
+                let (user, track) = &leader_key;
+                let cfg_hash = priority::config_fingerprint(&leader_core, user);
+                if !leader_core.fallbacks.db_bypassed(&leader_key)
+                    && let Some(hit) = cache_db::load(&leader_ctx, user, track, &cfg_hash).await
+                {
+                    leader_core
+                        .fallbacks
+                        .remember(leader_key.clone(), Some(hit.clone()));
+                    return Ok(Some(hit));
+                }
+                let found = if preferred_only {
+                    resolve::resolve_preferred(&leader_core, &leader_ctx, user, track).await?
+                } else {
+                    resolve::resolve(&leader_core, &leader_ctx, user, track).await?
+                };
+                if let Some(hit) = &found {
+                    cache_db::store(&leader_ctx, user, track, &cfg_hash, hit, FOUND_TTL).await;
+                    leader_core
+                        .fallbacks
+                        .remember(leader_key.clone(), Some(hit.clone()));
+                } else if preferred_only {
+                    leader_core
+                        .fallbacks
+                        .remember_preferred_miss(leader_key.clone());
+                } else {
+                    leader_core.fallbacks.remember(leader_key.clone(), None);
+                }
+                Ok(found)
+            })
+        })
+        .await
 }

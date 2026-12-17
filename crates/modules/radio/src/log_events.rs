@@ -27,3 +27,9 @@ pub const UPSTREAM_RECONNECTING: LogEvent = LogEvent::new("radio.upstream_reconn
 pub const UPSTREAM_STOPPED: LogEvent = LogEvent::new("radio.upstream_stopped");
 /// The upstream announced a new title; fields `station`, `title`.
 pub const TITLE_CHANGED: LogEvent = LogEvent::new("radio.title_changed");
+/// An Auto-Radio session started; fields `user`, `session`, `source`, `items`.
+pub const AUTO_STARTED: LogEvent = LogEvent::new("radio.auto_started");
+/// An Auto-Radio session produced a follow-up batch; fields `user`, `session`, `source`, `items`.
+pub const AUTO_BATCH: LogEvent = LogEvent::new("radio.auto_batch");
+/// An Auto-Radio session received listener feedback; fields `user`, `session`, `event`.
+pub const AUTO_FEEDBACK: LogEvent = LogEvent::new("radio.auto_feedback");

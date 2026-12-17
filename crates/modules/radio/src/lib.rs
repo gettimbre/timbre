@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod auto;
 mod config;
 pub mod failures;
 mod hub;
@@ -54,13 +55,16 @@ pub mod fuzzing {
     pub const MAX_PLAYLIST_BYTES: usize = crate::playlist::MAX_PLAYLIST_BYTES;
 }
 
+use crate::auto::AutoRadioEngine;
 use crate::config::Settings;
 use crate::failures::RadioFailure;
 use crate::hub::{Hub, Limits};
 use crate::service::Service;
 use std::sync::{Arc, OnceLock};
 use timbre_kernel::page::{Page, PageRequest};
-use timbre_kernel::radio::{NewStation, NowPlaying, Radio, RadioStream, Station, StationUpdate};
+use timbre_kernel::radio::{
+    AutoRadio, NewStation, NowPlaying, Radio, RadioStream, Station, StationUpdate,
+};
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Permission, Port, Registry};
 
 /// Permission to create, change and delete stations; administrators hold it.
@@ -153,6 +157,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     registry.provide::<dyn Radio>(module.clone())?;
     registry.provide::<dyn RadioState>(module)?;
+    registry.provide::<dyn AutoRadio>(Arc::new(AutoRadioEngine::default()))?;
     registry.permission(MANAGE, "Create, change and delete internet radio stations")?;
     registry.migration("radio", 1, include_str!("schema.sql"))?;
     Ok(())

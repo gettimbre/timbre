@@ -196,6 +196,7 @@ impl Providers for ProvidersService {
                 .upsert(user.clone(), provider.clone(), completed.display);
             core.locators.invalidate_user_provider(&user, &provider);
             core.fallbacks.clear_refusal(&user, &provider);
+            core.fallbacks.forget_user(&user);
             log!(
                 ctx,
                 info,
@@ -231,6 +232,7 @@ impl Providers for ProvidersService {
                 cache.invalidate_user_provider(&user, &provider);
             }
             core.locators.invalidate_user_provider(&user, &provider);
+            core.fallbacks.forget_user(&user);
             if removed {
                 log!(
                     ctx,

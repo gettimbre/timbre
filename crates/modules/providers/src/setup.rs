@@ -292,6 +292,7 @@ impl ProviderSetup for ProvidersService {
             ctx.blocking(move || Vault::store_enabled(&ctx_w, &prov_w, enabled))
                 .await??;
             core.supervisor.set_enabled(&provider, enabled);
+            core.fallbacks.clear_all();
             log!(
                 ctx,
                 info,

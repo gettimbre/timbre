@@ -7,6 +7,12 @@
 //! require an authenticated caller. One upstream connection per station feeds
 //! every concurrent listener of that station.
 
+mod auto;
+
+pub use auto::{
+    AutoRadio, AutoRadioAction, AutoRadioBatch, AutoRadioEvent, AutoRadioRequest, AutoRadioTrack,
+};
+
 use crate::http::Chunks;
 use crate::page::{Page, PageRequest};
 use crate::{BoxFuture, Ctx, Fallible, Port};

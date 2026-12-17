@@ -2400,7 +2400,9 @@ dependencies = [
  "timbre-edge-config",
  "timbre-edge-crypto",
  "timbre-edge-fetch",
+ "timbre-edge-runtime",
  "timbre-edge-sqlite",
+ "timbre-edge-text",
  "timbre-kernel",
 ]
 

@@ -17,7 +17,9 @@ timbre-edge-config.workspace = true
 timbre-edge-crypto.workspace = true
 timbre-edge-fetch.workspace = true
 timbre-edge-sqlite.workspace = true
+timbre-edge-text.workspace = true
 timbre-kernel.workspace = true
 
 [dev-dependencies]
+timbre-edge-runtime.workspace = true
 timbre-kernel = { workspace = true, features = ["testing"] }

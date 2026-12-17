@@ -2,31 +2,86 @@
 //! other ready providers.
 
 use super::matching::{Candidate, TrackFacts, Verdict, assess};
+use super::priority::{eligible_providers, higher_priority_providers, local_quality_rank};
+use super::race::first_in_order;
 use crate::browse;
 use crate::log_events::{FALLBACK_SOURCE_FAILED, FALLBACK_UNRESOLVED};
 use crate::open;
 use crate::service::ProvidersCore;
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 use timbre_kernel::catalog::{Catalog, SearchWindow, SearchWindows, TrackKey};
 use timbre_kernel::entities::Entities;
 use timbre_kernel::entity::{Delivery, EntityKind, EntityRef, EntitySnapshot, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::{
-    FallbackTarget, LIBRARY_SOURCE, MatchMethod, ProviderHealth, ProviderItem, ResolvedFallback,
-    SearchQuery, StreamHead,
+    FallbackTarget, LIBRARY_SOURCE, MatchMethod, ProviderItem, ResolvedFallback, SearchQuery,
+    StreamHead,
 };
 use timbre_kernel::{Ctx, Failure, Fallible, log};
 
 const SEARCH_LIMIT: usize = 10;
 /// One slow provider must not hold playback for long.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(4);
+/// Tighter budget when proactively checking a higher-priority lossless source.
+const PREFERRED_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Best-scored candidates of one provider whose stream is probed.
 const PROBED_PER_PROVIDER: usize = 3;
 const NO_MATCH: &str = "no_match";
+
+/// Smart Source Resolver: proactively look up a strictly higher-priority
+/// source (`Local (FLAC/ALAC > lossy) -> Lossless providers -> lower tiers`).
+pub(super) async fn resolve_preferred(
+    core: &Arc<ProvidersCore>,
+    ctx: &Ctx,
+    user: &UserName,
+    track: &EntityRef,
+) -> Fallible<Option<ResolvedFallback>> {
+    let Some(facts) = track_facts(core, ctx, user, track).await else {
+        return Ok(None);
+    };
+    if let Some(Ok(found)) = from_library(ctx, &facts).await? {
+        return Ok(Some(found));
+    }
+    let Some(origin) = track.source.provider() else {
+        return Ok(None);
+    };
+    let higher = higher_priority_providers(core, user, origin);
+    if higher.is_empty() {
+        return Ok(None);
+    }
+    let queries = search_queries(&facts);
+    if queries.is_empty() {
+        return Ok(None);
+    }
+    let searches = higher
+        .into_iter()
+        .map(|p| {
+            from_provider(
+                core,
+                ctx,
+                user,
+                p,
+                &queries,
+                &facts,
+                PREFERRED_SEARCH_TIMEOUT,
+            )
+        })
+        .collect();
+    Ok(first_in_order(searches).await.ok())
+}
+
+fn search_queries(facts: &TrackFacts) -> Vec<SearchQuery> {
+    facts
+        .queries()
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .map(|text| SearchQuery {
+            text,
+            kinds: vec![EntityKind::Track],
+        })
+        .collect()
+}
 
 pub(super) async fn resolve(
     core: &Arc<ProvidersCore>,
@@ -163,12 +218,19 @@ fn library_match(
         match_method,
     };
     if let Some(isrc) = &facts.isrc
-        && let Some(hit) = catalog
+        && let Some((_, track_id)) = catalog
             .tracks_by_key(ctx, TrackKey::Isrc, &[isrc.as_str()])?
             .into_iter()
-            .next()
+            .map(|hit| {
+                let rank = catalog
+                    .track(ctx, &hit.track_id)
+                    .ok()
+                    .map_or((0_u8, 0_u32), |tr| local_quality_rank(&tr));
+                (rank, hit.track_id)
+            })
+            .max_by_key(|(rank, _)| *rank)
     {
-        return Ok(Some(library(hit.track_id, MatchMethod::Isrc)));
+        return Ok(Some(library(track_id, MatchMethod::Isrc)));
     }
     for query in facts.queries() {
         if query.is_empty() {
@@ -194,10 +256,11 @@ fn library_match(
                     isrcs: &track.isrc,
                     preview: false,
                 };
-                assess(facts, &candidate).map(|verdict| (verdict, track.id.clone()))
+                assess(facts, &candidate)
+                    .map(|verdict| (local_quality_rank(track), verdict, track.id.clone()))
             })
-            .max_by_key(|(verdict, _)| verdict.score);
-        if let Some((verdict, id)) = best {
+            .max_by_key(|(quality, verdict, _)| (*quality, verdict.score));
+        if let Some((_, verdict, id)) = best {
             return Ok(Some(library(id, verdict.method)));
         }
     }
@@ -211,17 +274,13 @@ async fn from_providers(
     track: &EntityRef,
     facts: &TrackFacts,
 ) -> Result<ResolvedFallback, Vec<String>> {
-    let queries: Vec<SearchQuery> = facts
-        .queries()
+    let queries = search_queries(facts);
+    let order = core
+        .settings()
+        .map_or_else(|_| Vec::new(), |settings| settings.fallback_order.clone());
+    let searches = eligible_providers(core, user, track.source.provider(), &order)
         .into_iter()
-        .map(|text| SearchQuery {
-            text,
-            kinds: vec![EntityKind::Track],
-        })
-        .collect();
-    let searches = eligible_providers(core, user, track.source.provider())
-        .into_iter()
-        .map(|provider| from_provider(core, ctx, user, provider, &queries, facts))
+        .map(|p| from_provider(core, ctx, user, p, &queries, facts, SEARCH_TIMEOUT))
         .collect();
     first_in_order(searches).await
 }
@@ -233,6 +292,7 @@ async fn from_provider(
     provider: ProviderId,
     queries: &[SearchQuery],
     facts: &TrackFacts,
+    timeout: Duration,
 ) -> Result<ResolvedFallback, String> {
     let mut ranked: Vec<(Verdict, EntityRef)> = Vec::new();
     for query in queries {
@@ -243,7 +303,7 @@ async fn from_provider(
             &provider,
             query,
             (SEARCH_LIMIT, 0),
-            SEARCH_TIMEOUT,
+            timeout,
         )
         .await
         {
@@ -281,88 +341,6 @@ async fn from_provider(
         }
     }
     Err(miss(provider.as_str(), reason))
-}
-
-/// Runs every search at once and answers with the first hit in list order:
-/// a later provider that finishes sooner waits for the ones before it, and
-/// the searches after the answer are dropped. Without a hit, every miss in
-/// list order.
-async fn first_in_order<F, T, E>(searches: Vec<F>) -> Result<T, Vec<E>>
-where
-    F: Future<Output = Result<T, E>>,
-{
-    let mut running: Vec<Option<Pin<Box<F>>>> =
-        searches.into_iter().map(|f| Some(Box::pin(f))).collect();
-    let mut outcomes: Vec<Option<Result<T, E>>> = running.iter().map(|_| None).collect();
-    poll_fn(|cx| {
-        for (slot, outcome) in running.iter_mut().zip(outcomes.iter_mut()) {
-            if let Some(search) = slot
-                && let Poll::Ready(found) = search.as_mut().poll(cx)
-            {
-                *outcome = Some(found);
-                *slot = None;
-            }
-        }
-        for outcome in &mut outcomes {
-            match outcome {
-                None => return Poll::Pending,
-                Some(Ok(_)) => {
-                    if let Some(Ok(found)) = outcome.take() {
-                        return Poll::Ready(Ok(found));
-                    }
-                }
-                Some(Err(_)) => {}
-            }
-        }
-        Poll::Ready(Err(outcomes
-            .iter_mut()
-            .filter_map(|outcome| match outcome.take() {
-                Some(Err(miss)) => Some(miss),
-                _ => None,
-            })
-            .collect()))
-    })
-    .await
-}
-
-/// Ready providers other than `origin` that can search and stream for `user`,
-/// the configured order first and the rest by id.
-fn eligible_providers(
-    core: &ProvidersCore,
-    user: &UserName,
-    origin: Option<&ProviderId>,
-) -> Vec<ProviderId> {
-    let order = core
-        .settings()
-        .map_or_else(|_| Vec::new(), |settings| settings.fallback_order.clone());
-    let mut eligible: Vec<ProviderId> = core
-        .supervisor
-        .summaries()
-        .into_iter()
-        .filter(|slot| {
-            let id = &slot.descriptor.id;
-            origin != Some(id)
-                && slot.health == ProviderHealth::Ready
-                && slot.descriptor.supports_search
-                && slot
-                    .descriptor
-                    .deliveries
-                    .iter()
-                    .any(|d| matches!(d, Delivery::Bytes | Delivery::Timed))
-                && (!slot.requires_account || core.accounts.get(user, id).is_some())
-        })
-        .map(|slot| slot.descriptor.id)
-        .collect();
-    eligible.sort_by_key(|id| {
-        (
-            order
-                .iter()
-                .position(|first| first == id)
-                .unwrap_or(usize::MAX),
-            id.clone(),
-        )
-    });
-    eligible
 }
 
 fn judge(facts: &TrackFacts, item: &ProviderItem) -> Option<Verdict> {
