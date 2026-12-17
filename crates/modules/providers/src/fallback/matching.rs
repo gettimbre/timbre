@@ -7,7 +7,7 @@ use super::latin::transliterate;
 
 /// Words that turn a recording into a different one when only the candidate
 /// carries them.
-const VARIANT_WORDS: &[&str] = &[
+pub(crate) const VARIANT_WORDS: &[&str] = &[
     "remix",
     "remixed",
     "karaoke",
@@ -21,6 +21,11 @@ const VARIANT_WORDS: &[&str] = &[
     "acapella",
     "tribute",
     "lofi",
+    "acoustic",
+    "unplugged",
+    "reverb",
+    "demo",
+    "mashup",
 ];
 /// Bracketed or dash-separated title parts made only of these words name an
 /// edition of the same recording.
@@ -38,6 +43,22 @@ const EDITION_WORDS: &[&str] = &[
     "single",
     "original",
     "deluxe",
+    "official",
+    "video",
+    "audio",
+    "music",
+    "lyric",
+    "lyrics",
+    "visualizer",
+    "hd",
+    "hq",
+    "4k",
+    "mv",
+    "clip",
+    "edition",
+    "anniversary",
+    "bonus",
+    "track",
 ];
 const FEATURE_WORDS: &[&str] = &["feat", "ft", "featuring"];
 
@@ -252,7 +273,7 @@ fn readings(title: &str, artist: Option<&str>) -> Vec<Reading> {
 }
 
 /// `head - tail` when the tail is more than an edition note.
-fn dash_split(title: &str) -> Option<(&str, &str)> {
+pub(crate) fn dash_split(title: &str) -> Option<(&str, &str)> {
     let (head, tail) = [" - ", " \u{2013} ", " \u{2014} "]
         .iter()
         .find_map(|dash| title.split_once(dash))?;
@@ -260,12 +281,12 @@ fn dash_split(title: &str) -> Option<(&str, &str)> {
     (!head.is_empty() && keeps_group(tail)).then_some((head, tail))
 }
 
-fn is_variant(word: &str) -> bool {
+pub(crate) fn is_variant(word: &str) -> bool {
     VARIANT_WORDS.contains(&word)
 }
 
 /// Whitespace-separated words, case and diacritics folded, punctuation gone.
-fn folded_words(text: &str) -> Vec<String> {
+pub(crate) fn folded_words(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '/' | '&' | ',' | '+'))
         .map(timbre_edge_text::fold)
         .filter(|word| !word.is_empty())
@@ -282,7 +303,7 @@ fn plain_words(text: &str) -> Vec<String> {
 
 /// The words that identify a title: featured artists and edition notes
 /// in brackets or after ` - ` are dropped, everything else is kept.
-fn title_words(title: &str) -> Vec<String> {
+pub(crate) fn title_words(title: &str) -> Vec<String> {
     folded_words(&strip_features(title))
 }
 

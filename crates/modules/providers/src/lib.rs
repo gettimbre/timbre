@@ -19,6 +19,7 @@ mod service;
 mod setup;
 mod snapshot_cache;
 mod supervisor;
+mod unified;
 mod vault;
 
 #[cfg(test)]
@@ -42,7 +43,7 @@ use crate::failures::ProvidersFailure;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::sync::Arc;
 use timbre_kernel::providers::{
-    PlaybackFallback, ProviderDiscovery, ProviderSetup, Providers, RemoteArtwork,
+    PlaybackFallback, ProviderDiscovery, ProviderSetup, Providers, RemoteArtwork, UnifiedSearch,
 };
 use timbre_kernel::signals::UserRemoved;
 use timbre_kernel::{Ctx, Fallible, Port, Registry, log};
@@ -116,6 +117,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn ProviderDiscovery>(service.clone())?;
     registry.provide::<dyn ProviderSetup>(service.clone())?;
     registry.provide::<dyn PlaybackFallback>(service.clone())?;
+    registry.provide::<dyn UnifiedSearch>(service.clone())?;
     registry.provide::<dyn ProvidersState>(service)?;
     registry.on::<UserRemoved>(on_user_removed);
     registry.job(log_events::SUPERVISE, supervisor::supervise_job)?;

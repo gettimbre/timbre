@@ -20,6 +20,7 @@ pub mod model_providers;
 pub mod model_radio;
 pub mod model_stream;
 pub mod model_sync;
+pub mod model_unified_search;
 pub mod params;
 pub mod time;
 

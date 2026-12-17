@@ -7,9 +7,9 @@
 //! request of one playback reads the same bytes.
 
 mod cache_db;
-mod latin;
-mod matching;
-mod priority;
+pub(crate) mod latin;
+pub(crate) mod matching;
+pub(crate) mod priority;
 mod race;
 mod resolve;
 

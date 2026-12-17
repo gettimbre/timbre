@@ -16,8 +16,11 @@ account-scoped items) in a 512 MiB disk LRU.
 - Provides: `Providers`, `RemoteArtwork`, `ProviderDiscovery` (lyrics, album,
   artist, related, station and library writes, each gated by the plugin's
   advertised capability), `ProviderSetup` (operator settings and on/off
-  switches), `PlaybackFallback` (see below)
-- Reads optionally: `Catalog` and `Entities` for fallback matching
+  switches), `PlaybackFallback` (see below), `UnifiedSearch` (federated
+  deduplicated search across library, favorites, and ready providers with
+  best-quality source selection)
+- Reads optionally: `Catalog`, `Activity`, and `Entities` for fallback and
+  unified search matching
 
 ## Playback fallback and Smart Source Resolver
 
@@ -99,6 +102,11 @@ non-secret settings are shown to managers only.
 - `providers.fallback_unresolved` (info): one per fallback search that found
   nothing (`track`, `sources` as `source=reason` pairs: `no_match`,
   `client_drm` or the failure code).
+- `providers.unified_search` (info): one per unified federated search (`user`,
+  `scope`, `sources`, `items`, `degraded`, `elapsed_ms`).
+- `providers.unified_search_source_failed` (debug/warn): one per source that
+  timed out or errored during unified federated search (`source`, `code`,
+  `elapsed_ms`).
 
 ## Failures
 

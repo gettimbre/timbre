@@ -17,9 +17,11 @@ use std::time::Duration;
 mod discovery;
 mod fallback;
 mod setup;
+mod unified_search;
 pub use discovery::*;
 pub use fallback::*;
 pub use setup::*;
+pub use unified_search::*;
 
 /// Metadata describing a random-access [`ByteSource`].
 #[derive(Clone, Debug, PartialEq, Eq)]

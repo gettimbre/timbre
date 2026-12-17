@@ -18,6 +18,7 @@ mod providers_discovery;
 mod providers_setup;
 mod radio;
 mod radio_auto;
+mod search_unified;
 mod stream;
 mod support;
 mod sync;
@@ -110,6 +111,11 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     ),
     (Method::Get, "/api/v1/genres", browse::genres),
     (Method::Get, "/api/v1/search", browse::search),
+    (
+        Method::Get,
+        "/api/v1/search/unified",
+        search_unified::search,
+    ),
     (Method::Get, "/api/v1/folders", folders::roots),
     (Method::Get, "/api/v1/folders/{id}", folders::folder),
     (Method::Get, "/api/v1/library/scan", system::scan_status),

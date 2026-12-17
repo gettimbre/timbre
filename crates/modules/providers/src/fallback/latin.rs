@@ -2,7 +2,7 @@
 
 /// Cyrillic letters (Russian and Kazakh) in Latin. With `canonical`, the
 /// spellings romanizations disagree on collapse to one form, for comparing.
-pub(super) fn transliterate(word: &str, canonical: bool) -> String {
+pub(crate) fn transliterate(word: &str, canonical: bool) -> String {
     let mut out = String::with_capacity(word.len());
     for ch in word.chars() {
         let latin = match ch {
