@@ -9,6 +9,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::well_known::{FORMAT_ID_ADTS, FORMAT_ID_MP3};
 use symphonia::core::formats::{FormatId, FormatReader};
+use symphonia::core::packet::Packet;
 use timbre_kernel::Fallible;
 
 use crate::failures;
@@ -231,8 +232,8 @@ impl SymphoniaFileDecoder {
                 return Err(failures::invalid("exceeded packet budget while reading"));
             }
             let packet = match self.format.next_packet() {
-                Ok(Some(pkt)) => pkt,
-                Ok(None) => {
+                Ok(Some(pkt)) if !lies_past_declared_end(&pkt) => pkt,
+                Ok(_) => {
                     self.eof = true;
                     return Ok(false);
                 }
@@ -325,4 +326,11 @@ impl SymphoniaFileDecoder {
         }
         Ok(())
     }
+}
+
+/// Gapless trimming empties every packet that lies wholly past the length the
+/// container declares; MP3 files often carry more such padding frames than the
+/// empty-packet cap allows, and only more of them can follow.
+fn lies_past_declared_end(packet: &Packet) -> bool {
+    packet.trim_end.get() > 0 && packet.trim_end >= packet.dur
 }

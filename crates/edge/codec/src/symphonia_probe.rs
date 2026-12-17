@@ -28,6 +28,8 @@ use crate::scan::{Mp3Scan, duration_to_samples, scan_adts_samples, scan_mp3_if_h
 /// unindexed container cannot cause a full linear scan to EOF.
 const SEEK_PROBE_BYTE_CAP: u64 = 16 * 1024 * 1024;
 const MAX_COARSE_DISCARD_SECS: u64 = 10;
+/// MP3 files up to this size seek by walking frame headers from the start.
+const MP3_ACCURATE_SEEK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_UNSEEKABLE_SKIP_SECS: u64 = 30;
 
 /// Resulting start offset and discard budget from a Symphonia container seek.
@@ -53,6 +55,14 @@ impl SeekBudget {
             remaining: AtomicU64::new(cap_bytes),
             exceeded: AtomicBool::new(false),
         }))
+    }
+
+    /// Allow `bytes` more reads under the cap.
+    fn widen(&self, bytes: u64) {
+        let rem = self.0.remaining.load(Ordering::Acquire);
+        self.0
+            .remaining
+            .store(rem.saturating_add(bytes), Ordering::Release);
     }
 
     pub(crate) fn exceeded(&self) -> bool {
@@ -123,6 +133,7 @@ pub(crate) struct TrackInfo {
     pub(crate) num_frames: Option<u64>,
     pub(crate) time_base: Option<TimeBase>,
     pub(crate) start_ts: Timestamp,
+    pub(crate) byte_len: Option<u64>,
 }
 
 pub(crate) fn open_format_capped(
@@ -130,6 +141,7 @@ pub(crate) fn open_format_capped(
     container_hint: &str,
 ) -> Fallible<(Box<dyn FormatReader>, TrackInfo, SeekBudget)> {
     let budget = SeekBudget::new(SEEK_PROBE_BYTE_CAP);
+    let byte_len = file.metadata().ok().map(|m| m.len());
     let capped = CappedFile {
         file,
         state: Arc::clone(&budget.0),
@@ -187,6 +199,7 @@ pub(crate) fn open_format_capped(
             num_frames: track.num_frames,
             time_base: track.time_base,
             start_ts: track.start_ts,
+            byte_len,
         },
         budget,
     ))
@@ -284,7 +297,17 @@ pub(crate) fn seek_format(
         track_id: Some(info.track_id),
     };
 
-    match format.seek(SeekMode::Coarse, seek_req) {
+    // A coarse MP3 seek guesses the timestamp from the byte position, which
+    // is seconds off in VBR files: the stream then starts elsewhere than
+    // `actual_start` says, and the real tail is trimmed as padding.
+    let mode = match info.byte_len {
+        Some(len) if format_id == FORMAT_ID_MP3 && len <= MP3_ACCURATE_SEEK_MAX_BYTES => {
+            budget.widen(len);
+            SeekMode::Accurate
+        }
+        _ => SeekMode::Coarse,
+    };
+    match format.seek(mode, seek_req) {
         Ok(sought) => {
             let landed = ts_to_samples(
                 sought.actual_ts,

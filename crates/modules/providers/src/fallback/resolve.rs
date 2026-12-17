@@ -170,34 +170,38 @@ fn library_match(
     {
         return Ok(Some(library(hit.track_id, MatchMethod::Isrc)));
     }
-    let query = facts.query();
-    if query.is_empty() {
-        return Ok(None);
+    for query in facts.queries() {
+        if query.is_empty() {
+            continue;
+        }
+        let windows = SearchWindows {
+            tracks: SearchWindow {
+                count: SEARCH_LIMIT,
+                offset: 0,
+            },
+            ..SearchWindows::default()
+        };
+        let found = catalog.search(ctx, &query, windows)?;
+        let best = found
+            .tracks
+            .items
+            .iter()
+            .filter_map(|track| {
+                let candidate = Candidate {
+                    title: &track.title,
+                    artist: &track.display_artist,
+                    duration_ms: u64::try_from(track.duration.as_millis()).ok(),
+                    isrcs: &track.isrc,
+                    preview: false,
+                };
+                assess(facts, &candidate).map(|verdict| (verdict, track.id.clone()))
+            })
+            .max_by_key(|(verdict, _)| verdict.score);
+        if let Some((verdict, id)) = best {
+            return Ok(Some(library(id, verdict.method)));
+        }
     }
-    let windows = SearchWindows {
-        tracks: SearchWindow {
-            count: SEARCH_LIMIT,
-            offset: 0,
-        },
-        ..SearchWindows::default()
-    };
-    let found = catalog.search(ctx, &query, windows)?;
-    let best = found
-        .tracks
-        .items
-        .iter()
-        .filter_map(|track| {
-            let candidate = Candidate {
-                title: &track.title,
-                artist: &track.display_artist,
-                duration_ms: u64::try_from(track.duration.as_millis()).ok(),
-                isrcs: &track.isrc,
-                preview: false,
-            };
-            assess(facts, &candidate).map(|verdict| (verdict, track.id.clone()))
-        })
-        .max_by_key(|(verdict, _)| verdict.score);
-    Ok(best.map(|(verdict, id)| library(id, verdict.method)))
+    Ok(None)
 }
 
 async fn from_providers(
@@ -207,13 +211,17 @@ async fn from_providers(
     track: &EntityRef,
     facts: &TrackFacts,
 ) -> Result<ResolvedFallback, Vec<String>> {
-    let query = SearchQuery {
-        text: facts.query(),
-        kinds: vec![EntityKind::Track],
-    };
+    let queries: Vec<SearchQuery> = facts
+        .queries()
+        .into_iter()
+        .map(|text| SearchQuery {
+            text,
+            kinds: vec![EntityKind::Track],
+        })
+        .collect();
     let searches = eligible_providers(core, user, track.source.provider())
         .into_iter()
-        .map(|provider| from_provider(core, ctx, user, provider, &query, facts))
+        .map(|provider| from_provider(core, ctx, user, provider, &queries, facts))
         .collect();
     first_in_order(searches).await
 }
@@ -223,32 +231,38 @@ async fn from_provider(
     ctx: &Ctx,
     user: &UserName,
     provider: ProviderId,
-    query: &SearchQuery,
+    queries: &[SearchQuery],
     facts: &TrackFacts,
 ) -> Result<ResolvedFallback, String> {
-    let page = match browse::search_within(
-        core,
-        ctx,
-        user,
-        &provider,
-        query,
-        (SEARCH_LIMIT, 0),
-        SEARCH_TIMEOUT,
-    )
-    .await
-    {
-        Ok(page) => page,
-        Err(failure) => {
-            skipped(ctx, provider.as_str(), &*failure);
-            return Err(miss(provider.as_str(), failure.code().as_str()));
+    let mut ranked: Vec<(Verdict, EntityRef)> = Vec::new();
+    for query in queries {
+        let page = match browse::search_within(
+            core,
+            ctx,
+            user,
+            &provider,
+            query,
+            (SEARCH_LIMIT, 0),
+            SEARCH_TIMEOUT,
+        )
+        .await
+        {
+            Ok(page) => page,
+            Err(failure) => {
+                skipped(ctx, provider.as_str(), &*failure);
+                return Err(miss(provider.as_str(), failure.code().as_str()));
+            }
+        };
+        ranked.extend(
+            page.items
+                .items
+                .iter()
+                .filter_map(|item| judge(facts, item).map(|v| (v, item.entity_ref.clone()))),
+        );
+        if !ranked.is_empty() {
+            break;
         }
-    };
-    let mut ranked: Vec<(Verdict, EntityRef)> = page
-        .items
-        .items
-        .iter()
-        .filter_map(|item| judge(facts, item).map(|v| (v, item.entity_ref.clone())))
-        .collect();
+    }
     ranked.sort_by_key(|(verdict, _)| std::cmp::Reverse(verdict.score));
     let mut reason = NO_MATCH;
     for (verdict, candidate) in ranked.into_iter().take(PROBED_PER_PROVIDER) {

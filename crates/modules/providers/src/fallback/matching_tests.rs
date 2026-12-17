@@ -182,6 +182,62 @@ fn nothing_to_match_on_yields_no_facts() {
 }
 
 #[test]
+fn an_artist_dash_title_upload_matches_across_channel_credits_and_scripts() {
+    // A video credited to the channel that posted it, and the label upload
+    // of the same song spelled in Latin letters.
+    let source = facts("Moldanazar - Жауап бар ма?", Some("GAKKU TV"), None);
+    let label = candidate(
+        "MOLDANAZAR - Zhauap Barma",
+        "Yummytop Recording",
+        Some(233_581),
+    );
+    assert_eq!(method(&source, &label), Some(MatchMethod::Metadata));
+
+    let credited = facts("Жауап бар ма?", Some("Молданазар"), Some(233_000));
+    assert_eq!(method(&credited, &label), Some(MatchMethod::Metadata));
+    let plain = candidate("Zhauap Barma", "Moldanazar", Some(233_581));
+    assert_eq!(method(&source, &plain), Some(MatchMethod::Metadata));
+}
+
+#[test]
+fn a_dash_reading_still_needs_the_same_artist_and_title() {
+    let source = facts("Moldanazar - Жауап бар ма?", Some("GAKKU TV"), None);
+    for (title, artist) in [
+        ("Other Singer - Zhauap Barma", "Yummytop Recording"),
+        ("MOLDANAZAR - Zhauap Bar", "Yummytop Recording"),
+        ("Zhauap Barma", "Yummytop Recording"),
+        ("MOLDANAZAR - Zhauap Barma (Remix)", "Yummytop Recording"),
+    ] {
+        assert_eq!(
+            method(&source, &candidate(title, artist, Some(233_581))),
+            None,
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn an_upload_that_names_the_artist_in_its_title_matches_the_credited_track() {
+    let source = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    let upload = candidate("Echo Unit - Night Drive", "nightdrivefan99", Some(201_000));
+    assert_eq!(method(&source, &upload), Some(MatchMethod::Metadata));
+}
+
+#[test]
+fn the_search_text_skips_the_channel_and_adds_a_latin_spelling() {
+    let source = facts("Moldanazar - Жауап бар ма?", Some("GAKKU TV"), None);
+    assert_eq!(
+        source.queries(),
+        vec![
+            "moldanazar жауап бар ма".to_owned(),
+            "moldanazar zhauap bar ma".to_owned()
+        ]
+    );
+    let latin = facts("Night Drive", Some("Echo Unit"), None);
+    assert_eq!(latin.queries(), vec!["echo unit night drive".to_owned()]);
+}
+
+#[test]
 fn the_search_text_drops_features_and_edition_notes() {
     let source = facts(
         "Café del Mar (feat. Guest) [2011 Remaster]",

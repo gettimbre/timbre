@@ -3,6 +3,8 @@
 use timbre_kernel::catalog::{TrackKey, normalize_key};
 use timbre_kernel::providers::MatchMethod;
 
+use super::latin::transliterate;
+
 /// Words that turn a recording into a different one when only the candidate
 /// carries them.
 const VARIANT_WORDS: &[&str] = &[
@@ -82,14 +84,34 @@ impl TrackFacts {
     }
 
     /// Search text: primary artist and the title without featured artists
-    /// or edition notes.
+    /// or edition notes. A title written as `Artist - Title` already names
+    /// its artist, and the credit beside it is then usually the uploading
+    /// channel, which only adds noise to the search.
     pub(crate) fn query(&self) -> String {
         let mut words: Vec<String> = Vec::new();
-        if let Some(artist) = &self.artist {
+        if let Some(artist) = &self.artist
+            && dash_split(&self.title).is_none()
+        {
             words.extend(plain_words(artist));
         }
         words.extend(plain_words(&strip_features(&self.title)));
         words.join(" ")
+    }
+
+    /// [`Self::query`], then the same text in Latin letters when it is
+    /// written in Cyrillic: catalogs spell the same release both ways.
+    pub(crate) fn queries(&self) -> Vec<String> {
+        let first = self.query();
+        let latin = first
+            .split(' ')
+            .map(|word| transliterate(word, false))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if latin == first {
+            vec![first]
+        } else {
+            vec![first, latin]
+        }
     }
 }
 
@@ -143,22 +165,25 @@ pub(crate) fn assess(source: &TrackFacts, candidate: &Candidate<'_>) -> Option<V
     {
         return None;
     }
-    let wanted = title_words(&source.title);
-    if wanted.is_empty() || title_words(candidate.title) != wanted {
-        return None;
-    }
 
-    let credited = folded_words(candidate.artist);
-    let artist_known = match &source.artist {
-        Some(artist) => {
-            let needed = folded_words(artist);
-            if needed.is_empty() || !needed.iter().all(|word| credited.contains(word)) {
-                return None;
+    let candidates = readings(candidate.title, Some(candidate.artist));
+    let mut artist_known = None;
+    for wanted in readings(&source.title, source.artist.as_deref()) {
+        for offered in candidates.iter().filter(|r| r.title == wanted.title) {
+            match &wanted.artist {
+                Some(needed)
+                    if offered.artist.as_ref().is_some_and(|credited| {
+                        needed.iter().all(|word| credited.contains(word))
+                    }) =>
+                {
+                    artist_known = Some(true);
+                }
+                Some(_) => {}
+                None => artist_known = artist_known.or(Some(false)),
             }
-            true
         }
-        None => false,
-    };
+    }
+    let artist_known = artist_known?;
 
     let closeness = match (source.duration_ms, candidate.duration_ms) {
         (Some(src), Some(cand)) => {
@@ -178,6 +203,61 @@ pub(crate) fn assess(source: &TrackFacts, candidate: &Candidate<'_>) -> Option<V
         method: MatchMethod::Metadata,
         score: 500_u32.saturating_add(closeness),
     })
+}
+
+/// One way to read a title and its credit, compared in Latin letters with
+/// word boundaries ignored.
+struct Reading {
+    title: String,
+    /// `None`: no artist to require.
+    artist: Option<Vec<String>>,
+}
+
+/// The title as credited, and for `Artist - Title` uploads also the artist
+/// and title the dash separates.
+fn readings(title: &str, artist: Option<&str>) -> Vec<Reading> {
+    let artist_words = |text: &str| -> Option<Vec<String>> {
+        let words: Vec<String> = folded_words(text)
+            .iter()
+            .map(|word| transliterate(word, true))
+            .collect();
+        (!words.is_empty()).then_some(words)
+    };
+    let key = |text: &str| -> String {
+        title_words(text)
+            .iter()
+            .map(|word| transliterate(word, true))
+            .collect()
+    };
+    let mut out = Vec::with_capacity(2);
+    let whole = key(title);
+    if !whole.is_empty() {
+        out.push(Reading {
+            title: whole,
+            artist: artist.and_then(artist_words),
+        });
+    }
+    if let Some((head, tail)) = dash_split(title)
+        && let Some(named) = artist_words(head)
+    {
+        let rest = key(tail);
+        if !rest.is_empty() {
+            out.push(Reading {
+                title: rest,
+                artist: Some(named),
+            });
+        }
+    }
+    out
+}
+
+/// `head - tail` when the tail is more than an edition note.
+fn dash_split(title: &str) -> Option<(&str, &str)> {
+    let (head, tail) = [" - ", " \u{2013} ", " \u{2014} "]
+        .iter()
+        .find_map(|dash| title.split_once(dash))?;
+    let head = head.trim();
+    (!head.is_empty() && keeps_group(tail)).then_some((head, tail))
 }
 
 fn is_variant(word: &str) -> bool {

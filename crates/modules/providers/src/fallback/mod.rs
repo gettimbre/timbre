@@ -5,6 +5,7 @@
 //! the first of them resolves and the rest reuse the answer, so every
 //! request of one playback reads the same bytes.
 
+mod latin;
 mod matching;
 mod resolve;
 
