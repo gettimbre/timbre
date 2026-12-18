@@ -11,6 +11,8 @@ serves full 200 to avoid 1-second-resolution version splicing, and responses
 carry `X-Content-Type-Options: nosniff` plus `Cache-Control: private, no-cache`
 (direct) or `no-store` (transcoded), and transcoded `GET`/`HEAD` responses emit
 `X-Timbre-Start-Ms` carrying `Transcoded::actual_start` in whole milliseconds.
+Remote `Timed` streams add `X-Timbre-Duration-Ms`, the length of the whole
+track, because their first fragment only describes itself.
 
 ## Ports
 

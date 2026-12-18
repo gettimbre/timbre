@@ -220,21 +220,28 @@ pub fn serve_transcoded(transcoded: Transcoded, head_only: bool) -> Response {
 }
 
 /// Turn a [`TimedStream`] into an HTTP `200 OK` chunked response carrying
-/// `Accept-Ranges: none`, `Cache-Control: no-store`, `X-Timbre-Start-Ms`, and
-/// `X-Timbre-Container`.
+/// `Accept-Ranges: none`, `Cache-Control: no-store`, `X-Timbre-Start-Ms`,
+/// `X-Timbre-Container` and, when the source states it, the whole track's
+/// `X-Timbre-Duration-Ms`.
 #[must_use]
 pub fn serve_timed(stream: TimedStream) -> Response {
     let start_ms = u64::try_from(stream.actual_start.as_millis())
         .unwrap_or(u64::MAX)
         .to_string();
-    Response::new(200)
+    let mut resp = Response::new(200)
         .with_header("content-type", stream.mime.as_bytes())
         .with_header("accept-ranges", b"none")
         .with_header("cache-control", b"no-store")
         .with_header("x-content-type-options", b"nosniff")
         .with_header("x-timbre-start-ms", start_ms.as_bytes())
-        .with_header("x-timbre-container", stream.container.as_bytes())
-        .with_body(Body::Stream(stream.body))
+        .with_header("x-timbre-container", stream.container.as_bytes());
+    if let Some(duration) = stream.duration.filter(|total| !total.is_zero()) {
+        let total_ms = u64::try_from(duration.as_millis())
+            .unwrap_or(u64::MAX)
+            .to_string();
+        resp = resp.with_header("x-timbre-duration-ms", total_ms.as_bytes());
+    }
+    resp.with_body(Body::Stream(stream.body))
 }
 
 /// Answer a `HEAD` probe for a remote `Timed` track without opening an
@@ -350,5 +357,27 @@ mod tests {
         assert_eq!(head.header("cache-control"), Some(b"no-store".as_slice()));
         assert!(head.header("content-length").is_none());
         assert!(head.header("x-timbre-start-ms").is_none());
+    }
+
+    #[test]
+    fn timed_stream_states_the_whole_track_duration_only_when_known() {
+        let serve = |duration| {
+            serve_timed(TimedStream {
+                mime: "audio/mp4".to_owned(),
+                container: "fmp4".to_owned(),
+                codec: "aac".to_owned(),
+                actual_start: std::time::Duration::from_millis(20_015),
+                duration,
+                seekable: true,
+                body: Box::pin(OneChunk(None)),
+            })
+        };
+        let known = serve(Some(std::time::Duration::from_millis(183_456)));
+        assert_eq!(
+            known.header("x-timbre-duration-ms"),
+            Some(b"183456".as_slice())
+        );
+        assert_eq!(known.header("x-timbre-start-ms"), Some(b"20015".as_slice()));
+        assert!(serve(None).header("x-timbre-duration-ms").is_none());
     }
 }
