@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
-use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{Config, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher as _};
 use timbre_kernel::{Failure, Fallible};
 
 const CAPACITY: usize = 4096;
@@ -66,7 +66,11 @@ impl Watcher {
                     callback_lost.store(true, Ordering::Release);
                 }
             },
-            Config::default().with_follow_symlinks(false),
+            // The default mask reports opens too, so the scan that answers a
+            // `Rescan` would fill the queue by reading the tree and cause the next.
+            Config::default()
+                .with_follow_symlinks(false)
+                .with_event_kinds(EventKindMask::CORE),
         )
         .map_err(watch_failure)?;
         for root in &roots {

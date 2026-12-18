@@ -51,6 +51,36 @@ fn watches_the_canonical_root_and_coalesces_repeated_writes() {
 }
 
 #[test]
+fn reading_the_tree_is_not_reported_as_a_change() {
+    let root = TempDir::new();
+    let folders: Vec<PathBuf> = (0..800).map(|n| root.0.join(n.to_string())).collect();
+    for folder in &folders {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("track.mp3"), b"audio").unwrap();
+    }
+    let mut watcher = Watcher::new(std::slice::from_ref(&root.0), Duration::ZERO).unwrap();
+    // A library scan walks the tree and opens files while nobody drains the
+    // watcher. Its own reads must not overflow the queue.
+    for _ in 0..4 {
+        for folder in &folders {
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+            std::fs::read(folder.join("track.mp3")).unwrap();
+        }
+    }
+    assert_eq!(
+        watcher.recv_timeout(Duration::from_millis(500)).unwrap(),
+        None
+    );
+    let added = root.0.canonicalize().unwrap().join("0").join("new.mp3");
+    std::fs::write(&added, b"new").unwrap();
+    let event = watcher.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(&event, Some(Event::Paths(paths)) if paths.contains(&added)),
+        "{event:?}"
+    );
+}
+
+#[test]
 fn refuses_a_missing_root() {
     let root = TempDir::new();
     let Err(error) = Watcher::new(&[root.0.join("missing")], Duration::ZERO) else {

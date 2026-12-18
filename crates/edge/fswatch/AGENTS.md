@@ -5,7 +5,8 @@
 Watch canonical roots recursively without following symlinks below a root.
 `Watcher::recv_timeout` reports bounded batches of changed paths, or a
 `Rescan` when notifications are lost. The caller decides when a file is
-stable and reconciles the roots after a rescan hint.
+stable and reconciles the roots after a rescan hint. Opening and reading
+files or folders is never reported: the caller's own scan must not wake it.
 
 ## Ports
 
