@@ -72,6 +72,17 @@ async fn pause(ctx: &Ctx, live: &Arc<Live>, delay: Duration) -> bool {
     .await
 }
 
+/// Wait before the next attempt; `false` when the station or the server stops
+/// first.
+async fn wait_to_reconnect(
+    ctx: &Ctx,
+    live: &Live,
+    shutdown: &mut BoxFuture<()>,
+    delay: Duration,
+) -> bool {
+    matches!(race(live, shutdown, ctx.sleep(delay)).await, Race::Done(()))
+}
+
 /// Stop `live` after the configured linger unless a listener came back.
 pub(crate) fn schedule_linger(ctx: &Ctx, hub: &Arc<Hub>, live: &Arc<Live>, leaves: u64) {
     let hub = Arc::clone(hub);
@@ -229,7 +240,7 @@ pub(crate) async fn run(ctx: Ctx, hub: Arc<Hub>, live: Arc<Live>, fetcher: Fetch
             attempt = session.failures,
             delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)
         );
-        if !pause(&ctx, &live, delay).await {
+        if !wait_to_reconnect(&ctx, &live, &mut session.shutdown, delay).await {
             break "stopped";
         }
     };
@@ -331,6 +342,8 @@ fn url_path(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::task::{Context, Waker};
+    use timbre_kernel::{Format, LogFilter, Logger, Registry, ThreadRuntime};
 
     #[test]
     fn url_path_strips_host_query_and_fragment() {
@@ -339,5 +352,23 @@ mod tests {
             "/live.pls"
         );
         assert_eq!(url_path("https://a.example"), "");
+    }
+
+    #[test]
+    fn server_shutdown_ends_the_wait_before_a_reconnect() {
+        let logger = Logger::new(
+            LogFilter::default(),
+            Format::Json,
+            Box::new(timbre_kernel::testing::Shared::default()),
+            timbre_kernel::testing::fixed,
+        );
+        let kernel = Registry::new().finish(logger, Arc::new(ThreadRuntime::new()));
+        let ctx = Ctx::root(&kernel);
+        let live = Live::new("s", "http://a.example/");
+        let mut shutdown: BoxFuture<()> = Box::pin(std::future::ready(()));
+        let mut wait = pin!(wait_to_reconnect(&ctx, &live, &mut shutdown, BACKOFF_MAX));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(false)));
+        assert!(live.poll_stop(Waker::noop()), "listeners are released");
     }
 }
