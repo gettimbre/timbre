@@ -13,6 +13,7 @@ pub mod fuzzing;
 pub mod model;
 pub mod model_activity;
 pub mod model_catalog;
+pub mod model_diagnostics;
 pub mod model_entities;
 pub mod model_meta;
 pub mod model_provider_setup;

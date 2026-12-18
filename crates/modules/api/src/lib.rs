@@ -6,6 +6,9 @@ mod activity;
 mod art;
 mod browse;
 mod config;
+mod diagnostics;
+mod diagnostics_store;
+mod diagnostics_validate;
 mod entities;
 pub mod failures;
 mod folders;
@@ -27,8 +30,10 @@ mod system;
 
 use crate::config::Settings;
 use crate::support::{ApiModule, ApiState, state};
+use std::path::PathBuf;
 use std::sync::Arc;
 use timbre_edge_api::{LISTEN, auth};
+use timbre_edge_config::{Config, ServerSection};
 use timbre_kernel::http::Method;
 use timbre_kernel::route::RouteHandler;
 use timbre_kernel::signals::Started;
@@ -47,6 +52,11 @@ fn configure(ctx: &Ctx) -> Fallible {
     let holder = state(ctx)?;
     let loaded = Settings::load(ctx)?;
     let _ = holder.module().settings.set(loaded);
+    if let Some(cfg) = ctx.resource::<Config>()
+        && let Ok(server) = cfg.section::<ServerSection>("server")
+    {
+        let _ = holder.module().data_dir.set(PathBuf::from(server.data_dir));
+    }
     Ok(())
 }
 
@@ -68,9 +78,14 @@ fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
 
 /// Authenticated `/api/v1` routes.
 const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
-    // Auth.
+    // Auth & diagnostics.
     (Method::Get, "/api/v1/auth/me", system::me),
     (Method::Post, "/api/v1/auth/logout", system::logout),
+    (
+        Method::Get,
+        "/api/v1/diagnostics/bundle",
+        diagnostics::bundle,
+    ),
     // Delta sync & federated entities.
     (Method::Get, "/api/v1/sync", sync::sync),
     (Method::Get, "/api/v1/entities", entities::batch),
@@ -337,6 +352,12 @@ pub fn register(registry: &mut Registry) -> Fallible {
         "/api/v1/capabilities",
         Guard::Public,
         system::capabilities,
+    )?;
+    registry.route(
+        Method::Post,
+        "/api/v1/diagnostics/reports",
+        Guard::Public,
+        diagnostics::submit_report,
     )?;
 
     let g = guard();

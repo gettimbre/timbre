@@ -3,6 +3,10 @@
 mod filter;
 mod format;
 mod logger;
+mod redact;
+mod redact_keys;
+mod ring;
+mod rolling;
 #[cfg(test)]
 mod tests;
 pub(crate) mod time;
@@ -11,6 +15,10 @@ mod writer;
 
 pub use filter::LogFilter;
 pub use logger::{Clock, Format, Logger};
+pub use redact::{sanitize_single_line, sanitize_text, truncate_utf8};
+pub use redact_keys::{is_secret_field_key, is_secret_query_key};
+pub use ring::{DIAGNOSTIC_RING_CAPACITY, DiagnosticLogEntry};
+pub use rolling::{DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_MAX_FILES, RollingLogFile};
 pub use value::{LogValue, Value};
 
 use crate::names;

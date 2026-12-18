@@ -42,3 +42,5 @@ pub(crate) const USAGE: LogEvent = LogEvent::new("timbre.usage");
 pub(crate) const HEALTH_FAILED: LogEvent = LogEvent::new("timbre.health_failed");
 /// `timbre db check` found corruption or could not finish.
 pub(crate) const DB_CHECK: LogEvent = LogEvent::new("timbre.db_check");
+/// The persistent rolling server log file could not be opened; stdout remains active.
+pub(crate) const LOG_FILE_FAILED: LogEvent = LogEvent::new("timbre.log_file_failed");

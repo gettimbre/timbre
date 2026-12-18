@@ -14,18 +14,18 @@ mod failures;
 mod health;
 mod init;
 mod log_events;
+mod logging;
 mod modules;
 
 use log_events::{CONFIG_FAILED, LOG_FILTER_INVALID, REGISTRATION_FAILED};
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use timbre_edge_config::{Config, LogSection, ServerSection};
+use timbre_edge_config::{Config, ServerSection};
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::{
-    Ctx, Failure, FailureCode, Fallible, LogEvent, LogFilter, LogValue, Logger, Registry,
-    Resources, ThreadRuntime, log,
+    Ctx, Failure, FailureCode, Fallible, LogEvent, LogFilter, Logger, Registry, Resources,
+    ThreadRuntime, log,
 };
 
 fn parse_cli_args() -> Result<(Option<PathBuf>, Vec<String>), &'static str> {
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
             config.mode_octal().map(str::to_owned),
         )
     });
-    let filter = match filter_from(&config) {
+    let filter = match logging::filter_from(&config) {
         Ok(filter) => filter,
         Err((raw, code)) => {
             // Nothing trustworthy exists yet: log with the default filter.
@@ -104,24 +104,15 @@ fn main() -> ExitCode {
     if let Err(failure) = commands::register(&mut registry) {
         return fatal(&REGISTRATION_FAILED, &*failure);
     }
-    let workers = config
-        .section("server")
-        .map_or(0, |section: ServerSection| section.workers);
+    let server_section: ServerSection = config.section("server").unwrap_or_default();
+    let workers = server_section.workers;
+    let serving = args.first().is_some_and(|first| first == "serve");
+    let (logger, log_file_warning) =
+        logging::build_logger(filter, &server_section.data_dir, serving);
     let resources = match runtime_resources(config) {
         Ok(resources) => resources,
         Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
     };
-    let logger = Logger::new(
-        filter,
-        if std::io::stdout().is_terminal() {
-            timbre_kernel::Format::Pretty
-        } else {
-            timbre_kernel::Format::Json
-        },
-        Box::new(std::io::stdout()),
-        std::time::SystemTime::now,
-    );
-    let serving = args.first().is_some_and(|first| first == "serve");
     let outcome: Fallible<ExitCode> = if serving {
         match timbre_edge_runtime::TokioRuntime::block_on_with(
             workers,
@@ -132,6 +123,7 @@ fn main() -> ExitCode {
                 resources,
                 loaded_config_audit.as_ref(),
                 config_source,
+                log_file_warning.as_deref(),
             ),
         ) {
             Ok(outcome) => outcome,
@@ -146,7 +138,7 @@ fn main() -> ExitCode {
             return fatal(&CONFIG_FAILED, &*failure);
         }
         let ctx = Ctx::root(&kernel).for_cli();
-        audit_loaded_config(&ctx, loaded_config_audit.as_ref(), config_source);
+        logging::audit_loaded_config(&ctx, loaded_config_audit.as_ref(), config_source);
         // Command handlers are futures driven on this thread: that is what
         // the kernel's `block_on` is for, and why the command path finishes
         // the kernel with a `ThreadRuntime`.
@@ -177,6 +169,7 @@ async fn serve_with(
     resources: Resources,
     loaded_config: Option<&(PathBuf, bool, Option<String>)>,
     config_source: &str,
+    log_file_warning: Option<&str>,
 ) -> Fallible<ExitCode> {
     let runtime = timbre_edge_runtime::TokioRuntime::current();
     if commands::parse_serve_args(args.get(1..).unwrap_or(&[]))
@@ -194,7 +187,8 @@ async fn serve_with(
         return Ok(fatal(&CONFIG_FAILED, &*failure));
     }
     let ctx = Ctx::root(&kernel);
-    audit_loaded_config(&ctx, loaded_config, config_source);
+    logging::report_log_file_warning(&ctx, log_file_warning);
+    logging::audit_loaded_config(&ctx, loaded_config, config_source);
     let dispatched = commands::dispatch(&ctx, &kernel, args).await;
     runtime.trigger_shutdown();
     // Jobs get the spec's shutdown grace: up to ten seconds to finish before exit.
@@ -269,57 +263,6 @@ pub(crate) fn runtime_resources(config: Config) -> Fallible<Resources> {
         .with(Arc::new(http))?
         .with(Arc::new(tls))?
         .with(Arc::new(SharedDatabase::new(path, prepare_data_dir)))
-}
-
-/// Record which configuration file was loaded and emit an unfiltered security
-/// warning if the opened file handle was world-writable on Unix.
-fn audit_loaded_config(ctx: &Ctx, loaded: Option<&(PathBuf, bool, Option<String>)>, source: &str) {
-    let Some((path, world_writable, mode)) = loaded else {
-        return;
-    };
-    let path_str = path.display().to_string();
-    log!(
-        ctx,
-        info,
-        log_events::CONFIG_LOADED,
-        source = source,
-        path = path_str.as_str(),
-    );
-    if *world_writable {
-        let mode_str = mode.as_deref().unwrap_or("unknown");
-        ctx.log_security(
-            &log_events::CONFIG_PERMISSIVE,
-            &[
-                ("source", &source as &dyn LogValue),
-                ("path", &path_str as &dyn LogValue),
-                ("mode", &mode_str as &dyn LogValue),
-            ],
-        );
-    }
-}
-
-/// The filter named by `TIMBRE_LOG`, else `[log].filter`, else the default;
-/// on `Err` the raw value and the code that explain the rejection.
-fn filter_from(config: &Config) -> Result<LogFilter, (String, FailureCode)> {
-    let raw = match std::env::var("TIMBRE_LOG") {
-        Err(std::env::VarError::NotPresent) => {
-            let section: LogSection = config
-                .section("log")
-                .map_err(|failure| ("<log>".to_owned(), failure.code()))?;
-            match section.filter {
-                Some(filter) => filter,
-                None => return Ok(LogFilter::default()),
-            }
-        }
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err((
-                "<not unicode>".to_owned(),
-                timbre_kernel::failures::LOG_FILTER_INVALID,
-            ));
-        }
-        Ok(raw) => raw,
-    };
-    LogFilter::parse(&raw).map_err(|failure| (raw, failure.code()))
 }
 
 /// Report a startup or command failure with the default logger and exit 1.

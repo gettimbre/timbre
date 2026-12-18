@@ -35,8 +35,11 @@ pub(super) type Sink = Mutex<Box<dyn Write + Send>>;
 
 /// What the writer thread receives.
 enum Message {
-    /// One rendered line, newline included.
-    Line(String),
+    /// One rendered line (plus optional sanitized JSON copy for the rolling file).
+    Line {
+        primary: String,
+        file: Option<String>,
+    },
     /// Acknowledged once every line queued before it has been written.
     Flush(SyncSender<()>),
     /// A line was dropped outside the queue; the count is owed a report.
@@ -48,6 +51,7 @@ enum Message {
 #[derive(Clone)]
 struct Reporter {
     sink: Arc<Sink>,
+    file_sink: Option<Arc<Sink>>,
     dropped: Arc<AtomicU64>,
     audit_dropped: Arc<AtomicU64>,
     format: Format,
@@ -120,6 +124,7 @@ impl Queue {
     /// report, dropped audit lines in their own.
     pub(super) fn start(
         sink: Arc<Sink>,
+        file_sink: Option<Arc<Sink>>,
         format: Format,
         clock: Clock,
         dropped: Arc<AtomicU64>,
@@ -128,6 +133,7 @@ impl Queue {
         let (sender, inbox) = mpsc::sync_channel(QUEUE_CAPACITY);
         let reporter = Reporter {
             sink,
+            file_sink,
             dropped,
             audit_dropped,
             format,
@@ -165,11 +171,11 @@ impl Queue {
 
     /// Queue one rendered line. A full queue, or a writer that has died, drops
     /// the line and counts it: the caller never waits on the sink.
-    pub(super) fn push(&self, line: String) {
+    pub(super) fn push(&self, primary: String, file: Option<String>) {
         let sent = self
             .sender
             .as_ref()
-            .is_some_and(|sender| sender.try_send(Message::Line(line)).is_ok());
+            .is_some_and(|sender| sender.try_send(Message::Line { primary, file }).is_ok());
         if !sent {
             self.reporter.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -255,9 +261,12 @@ impl Writer {
             match received {
                 // A line the sink refused never reached the log: it counts
                 // as dropped like one the queue overflowed.
-                Ok(Message::Line(line)) => {
-                    if !write_line(&self.reporter.sink, &line) {
+                Ok(Message::Line { primary, file }) => {
+                    if !write_line(&self.reporter.sink, &primary) {
                         self.reporter.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let (Some(file_sink), Some(file_line)) = (&self.reporter.file_sink, &file) {
+                        let _ = write_line(file_sink, file_line);
                     }
                 }
                 Ok(Message::Flush(ack)) => {
@@ -276,10 +285,15 @@ impl Writer {
                     // Drain what is already queued before the final report, so a
                     // shutdown flush's lines count as delivered, not dropped.
                     while let Ok(message) = self.inbox.try_recv() {
-                        if let Message::Line(line) = message
-                            && !write_line(&self.reporter.sink, &line)
-                        {
-                            self.reporter.dropped.fetch_add(1, Ordering::Relaxed);
+                        if let Message::Line { primary, file } = message {
+                            if !write_line(&self.reporter.sink, &primary) {
+                                self.reporter.dropped.fetch_add(1, Ordering::Relaxed);
+                            }
+                            if let (Some(file_sink), Some(file_line)) =
+                                (&self.reporter.file_sink, &file)
+                            {
+                                let _ = write_line(file_sink, file_line);
+                            }
                         }
                     }
                     self.reporter.report_blocking();

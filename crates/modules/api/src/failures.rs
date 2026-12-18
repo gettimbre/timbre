@@ -14,6 +14,10 @@ pub const NOT_FOUND: FailureCode = FailureCode::new("api.not_found");
 pub const MEDIA_IO: FailureCode = FailureCode::new("api.media_io");
 /// Cover-art processing concurrency limit reached.
 pub const BUSY: FailureCode = FailureCode::new("api.busy");
+/// Request payload exceeded the endpoint's maximum byte limit.
+pub const PAYLOAD_TOO_LARGE: FailureCode = FailureCode::new("api.payload_too_large");
+/// Client exceeded the endpoint's rate limit.
+pub const RATE_LIMITED: FailureCode = FailureCode::new("api.rate_limited");
 
 /// Failure enum for the `api` module.
 #[derive(Debug)]
@@ -30,6 +34,10 @@ pub enum ApiFailure {
     MediaIo(&'static str),
     /// Cover-art worker concurrency cap reached.
     Busy,
+    /// Request body exceeded the allowed byte ceiling.
+    PayloadTooLarge(&'static str),
+    /// Endpoint rate limit exceeded.
+    RateLimited(&'static str),
 }
 
 impl ApiFailure {
@@ -49,6 +57,8 @@ impl Failure for ApiFailure {
             Self::NotFound(_) => NOT_FOUND,
             Self::MediaIo(_) => MEDIA_IO,
             Self::Busy => BUSY,
+            Self::PayloadTooLarge(_) => PAYLOAD_TOO_LARGE,
+            Self::RateLimited(_) => RATE_LIMITED,
         }
     }
 
@@ -58,6 +68,8 @@ impl Failure for ApiFailure {
             Self::Unavailable(_) => 501,
             Self::NotFound(_) => 404,
             Self::Busy => 503,
+            Self::PayloadTooLarge(_) => 413,
+            Self::RateLimited(_) => 429,
         }
     }
 
@@ -67,8 +79,21 @@ impl Failure for ApiFailure {
             Self::InvalidConfig(msg)
             | Self::Unavailable(msg)
             | Self::NotFound(msg)
-            | Self::MediaIo(msg) => msg,
+            | Self::MediaIo(msg)
+            | Self::PayloadTooLarge(msg)
+            | Self::RateLimited(msg) => msg,
             Self::Busy => "Cover art service is temporarily busy.",
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::PayloadTooLarge(_) => Some("payload_too_large"),
+            Self::RateLimited(_) => Some("rate_limited"),
+            Self::Busy => Some("busy"),
+            Self::Unavailable(_) => Some("unavailable"),
+            Self::NotFound(_) => Some("not_found"),
+            Self::NotConfigured | Self::InvalidConfig(_) | Self::MediaIo(_) => None,
         }
     }
 }

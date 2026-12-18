@@ -7,7 +7,7 @@ use crate::failure::{Failure, Fallible};
 use crate::failures::KernelFailure;
 use crate::future::BoxFuture;
 use crate::identity::{Permission, Principal, UserName};
-use crate::log::{Level, LogEvent, LogValue};
+use crate::log::{DiagnosticLogEntry, Level, LogEvent, LogValue};
 use crate::log_events::{ACCESS_DENIED, BLOCKING_PANICKED};
 use crate::port::Ports;
 use crate::registry::Kernel;
@@ -201,6 +201,13 @@ impl Ctx {
         self.kernel
             .logger()
             .write_always(self.request, Level::Warn, event, fields);
+    }
+
+    /// Snapshot recent sanitized `warn`, `error`, and stream-failure events
+    /// from the kernel's in-memory diagnostic ring buffer.
+    #[must_use]
+    pub fn diagnostic_logs(&self) -> Vec<DiagnosticLogEntry> {
+        self.kernel.logger().diagnostic_logs()
     }
 
     /// Run `task` on the runtime without waiting for it.

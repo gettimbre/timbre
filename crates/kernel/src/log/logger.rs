@@ -1,6 +1,8 @@
 //! The logger: filter, format and clock, in front of a queue that feeds the sink.
 
 use crate::ctx::RequestId;
+use crate::log::format;
+use crate::log::ring::{DIAGNOSTIC_RING_CAPACITY, DiagnosticLogEntry, DiagnosticRing};
 use crate::log::writer::{Queue, Sink, render, write_line};
 use crate::log::{Level, LogEvent, LogFilter, LogValue};
 use std::io::{IsTerminal, Write};
@@ -30,6 +32,8 @@ pub struct Logger {
     format: Format,
     clock: Clock,
     sink: Arc<Sink>,
+    file_sink: Option<Arc<Sink>>,
+    ring: Arc<DiagnosticRing>,
     /// Lines counted away: a full queue, or an inline line whose sink mutex
     /// stayed locked past the 50 ms inline bound. Shared with the writer
     /// thread so both feed one `kernel.log_dropped` report.
@@ -53,11 +57,26 @@ impl Logger {
         sink: Box<dyn Write + Send>,
         clock: Clock,
     ) -> Self {
+        Self::with_file_sink(filter, format, sink, None, clock)
+    }
+
+    /// Build a logger that mirrors every emitted line as sanitized JSON into an
+    /// optional persistent rolling file sink alongside the primary output sink.
+    pub fn with_file_sink(
+        filter: LogFilter,
+        format: Format,
+        sink: Box<dyn Write + Send>,
+        file_sink: Option<Box<dyn Write + Send>>,
+        clock: Clock,
+    ) -> Self {
         let sink: Arc<Sink> = Arc::new(Mutex::new(sink));
+        let file_sink: Option<Arc<Sink>> = file_sink.map(|w| Arc::new(Mutex::new(w)));
+        let ring = Arc::new(DiagnosticRing::new(DIAGNOSTIC_RING_CAPACITY));
         let dropped = Arc::new(AtomicU64::new(0));
         let audit_dropped = Arc::new(AtomicU64::new(0));
         let queue = Queue::start(
             Arc::clone(&sink),
+            file_sink.clone(),
             format,
             clock,
             Arc::clone(&dropped),
@@ -68,10 +87,19 @@ impl Logger {
             format,
             clock,
             sink,
+            file_sink,
+            ring,
             dropped,
             audit_dropped,
             queue,
         }
+    }
+
+    /// Snapshot recent redacted `warn`, `error`, and stream-failure events from
+    /// the bounded in-memory diagnostic ring buffer (oldest first).
+    #[must_use]
+    pub fn diagnostic_logs(&self) -> Vec<DiagnosticLogEntry> {
+        self.ring.snapshot()
     }
 
     /// A logger on stdout: pretty when attached to a terminal, JSON otherwise.
@@ -136,7 +164,14 @@ impl Logger {
         fields: &[(&'static str, &dyn LogValue)],
         audit: bool,
     ) {
-        let line = render(self.format, (self.clock)(), level, event, request, fields);
+        let now = (self.clock)();
+        self.ring
+            .record_if_relevant(now, level, event, request, fields);
+        let line = render(self.format, now, level, event, request, fields);
+        let file_line = self
+            .file_sink
+            .as_ref()
+            .map(|_| format::json_sanitized(now, level, event, request, fields));
         if level <= Level::Warn {
             if !write_line_bounded(&self.sink, &line, INLINE_SINK_WAIT) {
                 if audit {
@@ -149,16 +184,21 @@ impl Logger {
                     queue.dropped_elsewhere();
                 }
             }
+            if let (Some(file_sink), Some(file_line)) = (&self.file_sink, &file_line) {
+                let _ = write_line_bounded(file_sink, file_line, INLINE_SINK_WAIT);
+            }
             return;
         }
-        match &self.queue {
-            Some(queue) => queue.push(line),
+        if let Some(queue) = &self.queue {
+            queue.push(line, file_line);
+        } else {
             // Without a writer thread the caller is the sink's only path: a
             // refused line must be counted like a queue overflow.
-            None => {
-                if !write_line(&self.sink, &line) {
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
-                }
+            if !write_line(&self.sink, &line) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            if let (Some(file_sink), Some(file_line)) = (&self.file_sink, &file_line) {
+                let _ = write_line(file_sink, file_line);
             }
         }
     }

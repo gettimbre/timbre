@@ -87,7 +87,12 @@ pub use future::{BoxFuture, block_on};
 pub use guard::{Authorized, Denial, Extraction, Guard};
 pub use identity::{Identity, Permission, PermissionEntry, Principal, UserName};
 pub use jobs::{JobHandler, run_periodic};
-pub use log::{Clock, Format, Level, LogEvent, LogFilter, LogValue, Logger, Value};
+pub use log::{
+    Clock, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_MAX_FILES, DIAGNOSTIC_RING_CAPACITY,
+    DiagnosticLogEntry, Format, Level, LogEvent, LogFilter, LogValue, Logger, RollingLogFile,
+    Value, is_secret_field_key, is_secret_query_key, sanitize_single_line, sanitize_text,
+    truncate_utf8,
+};
 pub use migration::Migration;
 pub use page::{Cursor, MAX_PAGE_LIMIT, Page, PageRequest};
 pub use permits::{Acquire, Permit, Permits};

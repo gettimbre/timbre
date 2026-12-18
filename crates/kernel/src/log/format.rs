@@ -1,6 +1,8 @@
 //! Render one log line as JSON or as a human-readable line.
 
 use crate::ctx::RequestId;
+use crate::log::redact::sanitize_single_line;
+use crate::log::redact_keys::is_secret_field_key;
 use crate::log::{Level, LogEvent, LogValue, Value, time};
 use std::time::SystemTime;
 
@@ -85,6 +87,43 @@ pub(crate) fn json(
         push_key(&mut out, key);
         out.push_str("\":");
         json_value(&mut out, value.log_value());
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// Render one JSON line with secret keys and embedded credentials redacted,
+/// used for the persistent rolling server log file.
+pub(crate) fn json_sanitized(
+    now: SystemTime,
+    level: Level,
+    event: &LogEvent,
+    request: Option<RequestId>,
+    fields: &[(&'static str, &dyn LogValue)],
+) -> String {
+    let mut out = String::with_capacity(128);
+    out.push_str("{\"ts\":");
+    push_escaped(&mut out, &time::iso(now));
+    out.push_str(",\"level\":");
+    push_escaped(&mut out, level.as_str());
+    out.push_str(",\"event\":");
+    push_escaped(&mut out, event.as_str());
+    if let Some(request) = request {
+        out.push_str(",\"request\":");
+        push_escaped(&mut out, &request.to_string());
+    }
+    for (key, value) in fields {
+        out.push_str(",\"");
+        push_key(&mut out, key);
+        out.push_str("\":");
+        if is_secret_field_key(key) {
+            push_escaped(&mut out, crate::secret::REDACTED);
+        } else {
+            match value.log_value() {
+                Value::Str(s) => push_escaped(&mut out, &sanitize_single_line(s)),
+                other => json_value(&mut out, other),
+            }
+        }
     }
     out.push_str("}\n");
     out

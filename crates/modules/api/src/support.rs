@@ -1,11 +1,14 @@
 //! Shared handler state, error conversion, and blocking dispatch helpers.
 
 use crate::config::Settings;
+use crate::diagnostics_store::ReportRateLimiter;
 use crate::failures::ApiFailure;
 use crate::log_events::REQUEST_FAILED;
 use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use timbre_edge_api::envelope;
 use timbre_edge_api::failures::WireError;
 use timbre_kernel::http::{Request, Response};
@@ -26,13 +29,27 @@ const MAX_ART_WAIT: Duration = Duration::from_secs(10);
 /// Internal module state held via a private port.
 pub(crate) struct ApiModule {
     pub(crate) settings: OnceLock<Settings>,
+    pub(crate) data_dir: OnceLock<PathBuf>,
+    pub(crate) started_at: Instant,
+    pub(crate) report_limiter: ReportRateLimiter,
+    report_seq: AtomicU64,
     art_permits: Permits,
+}
+
+impl ApiModule {
+    pub(crate) fn next_report_seq(&self) -> u64 {
+        self.report_seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
 }
 
 impl Default for ApiModule {
     fn default() -> Self {
         Self {
             settings: OnceLock::new(),
+            data_dir: OnceLock::new(),
+            started_at: Instant::now(),
+            report_limiter: ReportRateLimiter::default(),
+            report_seq: AtomicU64::new(0),
             art_permits: Permits::new(MAX_CONCURRENT_ART, MAX_QUEUED_ART, MAX_ART_WAIT),
         }
     }
