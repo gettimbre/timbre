@@ -59,6 +59,11 @@ pub trait Failure: std::fmt::Debug + Send + Sync + 'static {
     fn reason(&self) -> Option<&str> {
         None
     }
+    /// Optional retry delay in seconds (for example while a provider circuit
+    /// breaker cools down or a device authorization flow is pending).
+    fn retry_after_secs(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The result type used at every module boundary. Errors are boxed explicitly

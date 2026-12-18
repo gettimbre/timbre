@@ -37,6 +37,12 @@ const SECRET_EXACT_KEYS: &[&str] = &[
     "bearer",
     "jwt",
     "signature",
+    "proxyurl",
+    "httpproxy",
+    "httpsproxy",
+    "allproxy",
+    "timbreproxyurl",
+    "timbreproviderproxy",
 ];
 
 const SECRET_SUBSTRINGS: &[&str] = &[

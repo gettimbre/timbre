@@ -35,12 +35,21 @@ pub(super) fn merged_env(
         env.retain(|(name, _)| !name.eq_ignore_ascii_case(key));
         env.push((key.clone(), value.expose().clone()));
     }
-    if let Some(proxy) = &entry.proxy_url
-        && !env
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("TIMBRE_PROXY_URL"))
-    {
-        env.push(("TIMBRE_PROXY_URL".to_owned(), proxy.expose().clone()));
+    if let Some(proxy) = &entry.proxy_url {
+        // Expose the operator-configured proxy under both Timbre-specific and
+        // standard proxy env variables so plugins using any HTTP/SOCKS stack
+        // route traffic through it even under `env_clear()`.
+        for var in [
+            "TIMBRE_PROXY_URL",
+            "TIMBRE_PROVIDER_PROXY",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ] {
+            if !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(var)) {
+                env.push((var.to_owned(), proxy.expose().clone()));
+            }
+        }
     }
     env
 }
@@ -68,7 +77,9 @@ pub(super) async fn spawn(
         Box::pin(async move {
             let key_path = core_u.settings()?.key_file.clone();
             let work_ctx = ctx_u.clone();
-            ctx_u
+            let core_b = Arc::clone(&core_u);
+            let prov_b = prov_u.clone();
+            let result = ctx_u
                 .blocking(move || {
                     core_u.vault.cas_update_credential(
                         &work_ctx,
@@ -79,7 +90,13 @@ pub(super) async fn spawn(
                         &update.credential,
                     )
                 })
-                .await?
+                .await?;
+            if result.is_ok() {
+                core_b
+                    .breaker
+                    .reset(Some(&ctx_u), &prov_b, "credentials_updated");
+            }
+            result
         })
     }));
     PluginSupervisor::start(ctx.clone(), cfg).await
@@ -123,6 +140,14 @@ mod tests {
                 "TIMBRE_PROXY_URL".to_owned(),
                 Secret::new("http://evil.example:1".to_owned()),
             ),
+            (
+                "TIMBRE_PROVIDER_PROXY".to_owned(),
+                Secret::new("http://evil.example:2".to_owned()),
+            ),
+            (
+                "HTTP_PROXY".to_owned(),
+                Secret::new("http://evil.example:3".to_owned()),
+            ),
         ];
         assert_eq!(
             merged_env(&entry, &stored),
@@ -131,6 +156,22 @@ mod tests {
                 ("TIMBRE_APP_ID".to_owned(), "from-vault".to_owned()),
                 (
                     "TIMBRE_PROXY_URL".to_owned(),
+                    "socks5h://127.0.0.1:1080".to_owned()
+                ),
+                (
+                    "TIMBRE_PROVIDER_PROXY".to_owned(),
+                    "socks5h://127.0.0.1:1080".to_owned()
+                ),
+                (
+                    "HTTP_PROXY".to_owned(),
+                    "socks5h://127.0.0.1:1080".to_owned()
+                ),
+                (
+                    "HTTPS_PROXY".to_owned(),
+                    "socks5h://127.0.0.1:1080".to_owned()
+                ),
+                (
+                    "ALL_PROXY".to_owned(),
                     "socks5h://127.0.0.1:1080".to_owned()
                 ),
             ]

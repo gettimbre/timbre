@@ -33,4 +33,4 @@ pub use hls::{
     parse_media_playlist_with_options, seek_segment, stream_hls_segments,
     verify_playlist_compatible, verify_playlist_compatible_with_container,
 };
-pub use transport::validate_proxy_url;
+pub use transport::{redact_proxy_url, validate_proxy_url};

@@ -181,32 +181,35 @@ pub(super) async fn locate_fresh(
         );
     };
     let account = core.require_account_if_needed(ctx, user, provider).await?;
-    for attempt in 0_u8..2 {
-        let client = match core.supervisor.client(provider) {
-            Ok(client) => client,
-            Err(err) if attempt == 0 && is_transient_failure(&*err) => {
-                note_locate_retry(ctx, provider.as_str(), track, &*err);
-                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
-                continue;
+    let outcome = core
+        .call_provider(ctx, provider, "locate", async {
+            for attempt in 0_u8..2 {
+                let client = match core.supervisor.client(provider) {
+                    Ok(client) => client,
+                    Err(err) if attempt == 0 && is_transient_failure(&*err) => {
+                        note_locate_retry(ctx, provider.as_str(), track, &*err);
+                        ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                match client
+                    .locate_variant(account.clone(), track, accept, variant, LOCATE_TIMEOUT)
+                    .await
+                {
+                    Ok(outcome) => return Ok(outcome),
+                    Err(err) if attempt == 0 && is_transient_failure(&*err) => {
+                        note_locate_retry(ctx, provider.as_str(), track, &*err);
+                        ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
-            Err(err) => return Err(err),
-        };
-        match client
-            .locate_variant(account.clone(), track, accept, variant, LOCATE_TIMEOUT)
-            .await
-        {
-            Ok(outcome) => {
-                core.locators.put(user, track, outcome.clone());
-                return Ok(outcome);
-            }
-            Err(err) if attempt == 0 && is_transient_failure(&*err) => {
-                note_locate_retry(ctx, provider.as_str(), track, &*err);
-                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err(ProvidersFailure::UpstreamError("exhausted locate retries".to_owned()).boxed())
+            Err(ProvidersFailure::UpstreamError("exhausted locate retries".to_owned()).boxed())
+        })
+        .await?;
+    core.locators.put(user, track, outcome.clone());
+    Ok(outcome)
 }
 
 async fn open_timed(
@@ -226,21 +229,25 @@ async fn open_timed(
     let account = core.require_account_if_needed(ctx, user, provider).await?;
     let permit = core.permits()?.try_acquire(user, provider)?;
     let offset_ms = u64::try_from(offset.as_millis()).unwrap_or(u64::MAX);
-    let (header, stream) = match client
-        .timed_stream(account.clone(), track, offset_ms, STREAM_OPEN_TIMEOUT)
-        .await
-    {
-        Ok(opened) => opened,
-        Err(err) if is_transient_failure(&*err) => {
-            note_locate_retry(ctx, provider.as_str(), track, &*err);
-            ctx.sleep(TRANSIENT_RETRY_DELAY).await;
-            let retry_client = core.supervisor.client(provider)?;
-            retry_client
-                .timed_stream(account, track, offset_ms, STREAM_OPEN_TIMEOUT)
-                .await?
-        }
-        Err(err) => return Err(err),
-    };
+    let (header, stream) = core
+        .call_provider(ctx, provider, "timed", async {
+            match client
+                .timed_stream(account.clone(), track, offset_ms, STREAM_OPEN_TIMEOUT)
+                .await
+            {
+                Ok(opened) => Ok(opened),
+                Err(err) if is_transient_failure(&*err) => {
+                    note_locate_retry(ctx, provider.as_str(), track, &*err);
+                    ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                    let retry_client = core.supervisor.client(provider)?;
+                    retry_client
+                        .timed_stream(account, track, offset_ms, STREAM_OPEN_TIMEOUT)
+                        .await
+                }
+                Err(err) => Err(err),
+            }
+        })
+        .await?;
     let body: Pin<Box<dyn Chunks + Send + Sync>> = Box::pin(PermitChunks::new(stream, permit));
     Ok(Opened::Timed(TimedStream {
         mime: header.mime.unwrap_or(located.mime),
@@ -290,35 +297,39 @@ impl ByteSource for PluginByteSource {
                 .require_account_if_needed(&ctx, &user, provider)
                 .await?;
             let permit = core.permits()?.try_acquire(&user, provider)?;
-            let stream = match client
-                .read_stream(
-                    account.clone(),
-                    &track,
-                    span.start(),
-                    span.len(),
-                    Some(&format_id),
-                    STREAM_OPEN_TIMEOUT,
-                )
-                .await
-            {
-                Ok(stream) => stream,
-                Err(err) if is_transient_failure(&*err) => {
-                    note_locate_retry(&ctx, provider.as_str(), &track, &*err);
-                    ctx.sleep(TRANSIENT_RETRY_DELAY).await;
-                    let retry_client = core.supervisor.client(provider)?;
-                    retry_client
+            let stream = core
+                .call_provider(&ctx, provider, "read", async {
+                    match client
                         .read_stream(
-                            account,
+                            account.clone(),
                             &track,
                             span.start(),
                             span.len(),
                             Some(&format_id),
                             STREAM_OPEN_TIMEOUT,
                         )
-                        .await?
-                }
-                Err(err) => return Err(err),
-            };
+                        .await
+                    {
+                        Ok(stream) => Ok(stream),
+                        Err(err) if is_transient_failure(&*err) => {
+                            note_locate_retry(&ctx, provider.as_str(), &track, &*err);
+                            ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                            let retry_client = core.supervisor.client(provider)?;
+                            retry_client
+                                .read_stream(
+                                    account,
+                                    &track,
+                                    span.start(),
+                                    span.len(),
+                                    Some(&format_id),
+                                    STREAM_OPEN_TIMEOUT,
+                                )
+                                .await
+                        }
+                        Err(err) => Err(err),
+                    }
+                })
+                .await?;
             let chunks: Pin<Box<dyn Chunks + Send + Sync>> =
                 Box::pin(PermitChunks::new(stream, permit));
             Ok(chunks)

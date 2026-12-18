@@ -1,9 +1,11 @@
 //! Validated `[stream]` configuration section and internal chunk sizes.
 
-use timbre_edge_config::{Config, serde};
+use std::path::PathBuf;
+use timbre_edge_config::{Config, ServerSection, serde};
 use timbre_kernel::media::TargetCodec;
 use timbre_kernel::{Ctx, Fallible};
 
+use crate::cache::{DEFAULT_STREAM_CACHE_MAX_BYTES, StreamCacheConfig};
 use crate::failures::StreamFailure;
 
 /// Read size per blocking step for direct file delivery.
@@ -68,5 +70,51 @@ impl Settings {
             TargetCodec::Mp3 => self.default_mp3_kbps,
             TargetCodec::Aac => self.default_aac_kbps,
         }
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
+struct RawStreamCacheSection {
+    enabled: bool,
+    dir: Option<String>,
+    max_bytes: u64,
+}
+
+impl Default for RawStreamCacheSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: None,
+            max_bytes: DEFAULT_STREAM_CACHE_MAX_BYTES,
+        }
+    }
+}
+
+impl StreamCacheConfig {
+    /// Load and validate `[stream_cache]` from `ctx`.
+    pub(crate) fn load(ctx: &Ctx) -> Fallible<Self> {
+        let config = ctx
+            .resource::<Config>()
+            .ok_or_else(|| StreamFailure::NotConfigured.boxed())?;
+        let raw: RawStreamCacheSection = config.section("stream_cache")?;
+        let server: ServerSection = config.section("server")?;
+        if raw.enabled && raw.max_bytes == 0 {
+            return Err(StreamFailure::InvalidConfig.boxed());
+        }
+        let dir = match raw.dir {
+            Some(path) => {
+                if path.trim().is_empty() {
+                    return Err(StreamFailure::InvalidConfig.boxed());
+                }
+                PathBuf::from(path)
+            }
+            None => PathBuf::from(&server.data_dir).join("stream_cache"),
+        };
+        Ok(Self {
+            enabled: raw.enabled,
+            dir,
+            max_bytes: raw.max_bytes,
+        })
     }
 }

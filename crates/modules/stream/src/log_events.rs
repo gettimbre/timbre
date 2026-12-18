@@ -26,3 +26,11 @@ pub const LOCAL_LINK_FAILED: LogEvent = LogEvent::new("stream.local_link_failed"
 pub const FALLBACK_RESOLVED: LogEvent = LogEvent::new("stream.fallback_resolved");
 /// A remote track failed to open or probe and could not be recovered by fallback.
 pub const SOURCE_FAILED: LogEvent = LogEvent::new("stream.source_failed");
+/// A remote track request was served straight from the bounded disk stream cache.
+pub const CACHE_HIT: LogEvent = LogEvent::new("stream.cache_hit");
+/// A complete remote audio stream was atomically persisted into the disk LRU cache.
+pub const CACHE_STORED: LogEvent = LogEvent::new("stream.cache_stored");
+/// Oldest stream cache entries were evicted to enforce `[stream_cache].max_bytes`.
+pub const CACHE_EVICTED: LogEvent = LogEvent::new("stream.cache_evicted");
+/// Persisting a streamed track into the disk cache failed; playback continued unaffected.
+pub const CACHE_WRITE_FAILED: LogEvent = LogEvent::new("stream.cache_write_failed");

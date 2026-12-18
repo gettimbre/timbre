@@ -2,6 +2,7 @@
 
 use std::fmt;
 use timbre_edge_plugin::UnavailableReason;
+use timbre_kernel::providers::ProviderHealthState;
 use timbre_kernel::{Failure, FailureCode};
 
 /// Module was invoked before configuration or database wiring completed.
@@ -50,6 +51,15 @@ pub enum ProvidersFailure {
     UnknownProvider(String),
     /// Provider plugin is not ready to serve traffic.
     Unavailable(String),
+    /// Provider circuit breaker is open; request was fast-failed without contacting the plugin.
+    CircuitOpen {
+        /// Provider identifier.
+        provider: String,
+        /// Current degraded/blocked/expired circuit state.
+        state: ProviderHealthState,
+        /// Seconds remaining until the next half-open probe.
+        retry_after_secs: u64,
+    },
     /// User has no usable linked account for this provider.
     RelinkRequired(String),
     /// Vault key file is missing or corrupt while accounts exist.
@@ -95,6 +105,15 @@ impl fmt::Display for ProvidersFailure {
             Self::InvalidConfig(reason) => write!(f, "invalid providers configuration: {reason}"),
             Self::UnknownProvider(id) => write!(f, "unknown provider `{id}`"),
             Self::Unavailable(reason) => write!(f, "provider unavailable: {reason}"),
+            Self::CircuitOpen {
+                provider,
+                state,
+                retry_after_secs,
+            } => write!(
+                f,
+                "provider `{provider}` circuit open ({}, retry after {retry_after_secs}s)",
+                state.as_str()
+            ),
             Self::RelinkRequired(id) => write!(f, "account link required for provider `{id}`"),
             Self::VaultUnavailable(reason) => write!(f, "provider vault unavailable: {reason}"),
             Self::VaultIo(reason) => write!(f, "provider storage I/O error: {reason}"),
@@ -120,8 +139,12 @@ impl Failure for ProvidersFailure {
             Self::NotConfigured => NOT_CONFIGURED,
             Self::InvalidConfig(_) => INVALID_CONFIG,
             Self::UnknownProvider(_) => UNKNOWN_PROVIDER,
-            Self::Unavailable(_) => UNAVAILABLE,
-            Self::RelinkRequired(_) => RELINK_REQUIRED,
+            Self::CircuitOpen {
+                state: ProviderHealthState::AuthExpired,
+                ..
+            }
+            | Self::RelinkRequired(_) => RELINK_REQUIRED,
+            Self::Unavailable(_) | Self::CircuitOpen { .. } => UNAVAILABLE,
             Self::VaultUnavailable(_) => VAULT_UNAVAILABLE,
             Self::VaultIo(_) => VAULT_IO,
             Self::NotFound(_) => NOT_FOUND,
@@ -142,13 +165,21 @@ impl Failure for ProvidersFailure {
             Self::NotConfigured | Self::VaultIo(_) | Self::Internal(_) => 500,
             Self::InvalidConfig(_) | Self::BadRequest(_) => 400,
             Self::UnknownProvider(_) | Self::NotFound(_) => 404,
-            Self::Unavailable(_) | Self::VaultUnavailable(_) | Self::Busy => 503,
+            // `401` belongs to Timbre's own auth; a client would sign out.
+            Self::CircuitOpen {
+                state: ProviderHealthState::AuthExpired,
+                ..
+            }
+            | Self::RelinkRequired(_)
+            | Self::FormatChanged(_) => 409,
+            Self::Unavailable(_)
+            | Self::VaultUnavailable(_)
+            | Self::Busy
+            | Self::CircuitOpen { .. } => 503,
             Self::Forbidden => 403,
             Self::NotSupported(_) => 501,
             Self::ArtFetchFailed(_) | Self::UpstreamError(_) => 502,
             Self::TrackUnavailable { reason } => reason.http_status(),
-            // `401` belongs to Timbre's own auth; a client would sign out.
-            Self::RelinkRequired(_) | Self::FormatChanged(_) => 409,
         }
     }
 
@@ -158,6 +189,17 @@ impl Failure for ProvidersFailure {
             Self::InvalidConfig(_) => "Provider configuration is invalid.",
             Self::UnknownProvider(_) => "Provider was not found.",
             Self::Unavailable(_) => "Provider is temporarily unavailable.",
+            Self::CircuitOpen { state, .. } => match state {
+                ProviderHealthState::AuthExpired => {
+                    "This provider's session expired; please sign in again in Sources."
+                }
+                ProviderHealthState::IpBlocked => {
+                    "This provider is temporarily rate-limited or blocking requests from this server."
+                }
+                ProviderHealthState::Degraded | ProviderHealthState::Healthy => {
+                    "This provider is temporarily degraded and cooling down."
+                }
+            },
             Self::RelinkRequired(_) => "Please link or re-link your provider account.",
             Self::VaultUnavailable(_) => "Provider credential vault is temporarily unavailable.",
             Self::VaultIo(_) => "Provider storage failed.",
@@ -190,6 +232,13 @@ impl Failure for ProvidersFailure {
             Self::TrackUnavailable { reason } => Some(reason.as_str()),
             Self::UnknownProvider(_) => Some("unknown_provider"),
             Self::Unavailable(_) => Some("provider_unavailable"),
+            Self::CircuitOpen { state, .. } => match state {
+                ProviderHealthState::AuthExpired => Some("auth_expired"),
+                ProviderHealthState::IpBlocked => Some("ip_blocked"),
+                ProviderHealthState::Degraded | ProviderHealthState::Healthy => {
+                    Some("provider_degraded")
+                }
+            },
             Self::RelinkRequired(_) => Some("relink_required"),
             Self::VaultUnavailable(_) => Some("vault_unavailable"),
             Self::NotFound(_) => Some("not_found"),
@@ -204,6 +253,15 @@ impl Failure for ProvidersFailure {
             | Self::BadRequest(_)
             | Self::Forbidden
             | Self::Internal(_) => None,
+        }
+    }
+
+    fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::CircuitOpen {
+                retry_after_secs, ..
+            } => Some((*retry_after_secs).max(1)),
+            _ => None,
         }
     }
 }

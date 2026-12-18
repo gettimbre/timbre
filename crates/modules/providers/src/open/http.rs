@@ -110,13 +110,18 @@ pub(super) async fn resolve_http_meta(
             continue;
         }
         let etag = resp.header("etag").map(str::to_owned);
-        let size = parse_probe_total_size(&resp)?;
+        let size = parse_probe_total_size(&resp).inspect_err(|err| {
+            core.breaker.record_failure(ctx, provider, &**err, false);
+        })?;
         drop(resp);
+        core.breaker.record_success(ctx, provider);
         let resolved = ResolvedHttpMeta { size, etag };
         core.locators.set_http_meta(user, track, resolved.clone());
         return Ok((active, resolved));
     }
-    Err(ProvidersFailure::UpstreamError("exhausted HTTP probe retries".to_owned()).boxed())
+    let err = ProvidersFailure::UpstreamError("exhausted HTTP probe retries".to_owned()).boxed();
+    core.breaker.record_failure(ctx, provider, &*err, false);
+    Err(err)
 }
 
 pub(super) fn build_http_source_meta(track: &EntityRef, h: &LocateHttp, size: u64) -> SourceMeta {
@@ -223,7 +228,10 @@ impl ByteSource for HttpByteSource {
                         ctx.sleep(TRANSIENT_RETRY_DELAY).await;
                         continue;
                     }
-                    Err(err) => return Err(err),
+                    Err(err) => {
+                        core.breaker.record_failure(&ctx, provider, &*err, false);
+                        return Err(err);
+                    }
                 };
 
                 if matches!(resp.status, 401 | 403 | 410) && !relocated {

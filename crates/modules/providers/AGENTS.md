@@ -78,7 +78,13 @@ every value is sealed in `providers_secret` with the vault key under the
 `admin` AAD kind bound to `(provider, key, version)` and only ever leaves
 the process as the plugin's environment. Stored values win over
 `[providers.plugins.<id>.env]`; keys outside `TIMBRE_[A-Z0-9_]+` or equal
-to `TIMBRE_PROXY_URL` are refused and never passed. `providers_plugin_state`
+to `TIMBRE_PROXY_URL` / `TIMBRE_PROVIDER_PROXY` are refused and never passed.
+When `[providers.plugins.<id>] proxy_url` (`http://` or `socks5h://`) is set,
+the host injects `TIMBRE_PROXY_URL`, `TIMBRE_PROVIDER_PROXY`, `HTTP_PROXY`,
+`HTTPS_PROXY`, and `ALL_PROXY` into the plugin environment and routes
+server-side `edge/fetch` HTTP/HLS/artwork traffic (including redirects) through
+the same proxy while redacting proxy credentials from logs and stderr.
+`providers_plugin_state`
 keeps the on/off switch, which wins over `enabled` in `timbre.toml`.
 Every change restarts only that plugin (`SupervisorPool::restart`, guarded
 by a per-slot generation so a slower earlier spawn is discarded) and drops
@@ -107,6 +113,16 @@ non-secret settings are shown to managers only.
 - `providers.unified_search_source_failed` (debug/warn): one per source that
   timed out or errored during unified federated search (`source`, `code`,
   `elapsed_ms`).
+- `providers.circuit_opened` (warn): per-provider circuit breaker opened after
+  consecutive `auth_expired` (3), `ip_blocked` (3), or `transient` (5)
+  failures (`provider`, `health_state`, `reason`, `retry_after_secs`,
+  `failures`).
+- `providers.circuit_half_open` (info): cooldown elapsed; one probe request
+  admitted (`provider`).
+- `providers.circuit_closed` (info): circuit closed on successful probe,
+  re-login, credential update, or plugin restart (`provider`, `reason`).
+- `providers.circuit_skipped` (debug): call skipped in 0 ms while circuit is
+  open (`provider`, `health_state`, `retry_after_secs`).
 
 ## Failures
 

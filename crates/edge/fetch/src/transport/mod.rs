@@ -13,7 +13,7 @@ pub(crate) mod proxy_parse;
 
 pub(crate) use proxy::connect_via_proxy;
 pub(crate) use proxy_parse::ProxyConfig;
-pub use proxy_parse::validate_proxy_url;
+pub use proxy_parse::{redact_proxy_url, validate_proxy_url};
 
 use attempt::{HANDSHAKE_ATTEMPT, open_pinned, open_stream};
 use conn::SendError;

@@ -6,11 +6,14 @@
 
 use crate::failures::ProvidersFailure;
 use crate::service::ProvidersCore;
+use crate::supervisor::SlotSummary;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use timbre_edge_plugin::PluginAccount;
 use timbre_kernel::entity::ProviderId;
 use timbre_kernel::identity::UserName;
+use timbre_kernel::providers::{ProviderHealth, ProviderHealthState, ProviderStatus};
 use timbre_kernel::{Ctx, Fallible};
 
 /// Non-secret summary of one user's linked provider account.
@@ -114,5 +117,65 @@ impl ProvidersCore {
             return Err(ProvidersFailure::RelinkRequired(provider.as_str().to_owned()).boxed());
         }
         Ok(account)
+    }
+
+    /// Execute one provider RPC guarded by the per-provider circuit breaker.
+    pub(crate) async fn call_provider<T, Fut>(
+        &self,
+        ctx: &Ctx,
+        provider: &ProviderId,
+        op: &'static str,
+        call: Fut,
+    ) -> Fallible<T>
+    where
+        Fut: Future<Output = Fallible<T>>,
+    {
+        let guard = self.breaker.begin_call(ctx, provider, op)?;
+        match call.await {
+            Ok(val) => {
+                guard.record_ok(ctx);
+                Ok(val)
+            }
+            Err(err) => {
+                guard.record_err(ctx, &*err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Combine supervisor health, circuit-breaker state, and user account state
+    /// into one [`ProviderStatus`].
+    pub(crate) fn status_from_slot(&self, user: &UserName, slot: SlotSummary) -> ProviderStatus {
+        let summary = self.accounts.get(user, &slot.descriptor.id);
+        let snap = self.breaker.snapshot(&slot.descriptor.id);
+        let (health_state, degraded_reason, retry_after_secs) =
+            if snap.health_state != ProviderHealthState::Healthy {
+                (
+                    snap.health_state,
+                    snap.degraded_reason,
+                    snap.retry_after_secs,
+                )
+            } else if matches!(
+                slot.health,
+                ProviderHealth::Degraded | ProviderHealth::Failed
+            ) {
+                (
+                    ProviderHealthState::Degraded,
+                    slot.last_error
+                        .or_else(|| Some("Provider plugin is degraded or offline.".to_owned())),
+                    None,
+                )
+            } else {
+                (ProviderHealthState::Healthy, None, None)
+            };
+        ProviderStatus {
+            descriptor: slot.descriptor,
+            health: slot.health,
+            health_state,
+            degraded_reason,
+            retry_after_secs,
+            account_linked: summary.is_some(),
+            account_display: summary.and_then(|s| s.display),
+        }
     }
 }

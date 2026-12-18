@@ -44,6 +44,14 @@ pub struct ProviderStatusWire {
     pub account_optional: bool,
     /// Current supervisor health (`"ready"`, `"starting"`, `"degraded"`, `"failed"`).
     pub health: &'static str,
+    /// Runtime health state (`"healthy"`, `"degraded"`, `"auth_expired"`, `"ip_blocked"`).
+    pub health_state: &'static str,
+    /// Human-safe degradation explanation when `health_state != "healthy"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded_reason: Option<String>,
+    /// Seconds until the circuit breaker allows a half-open recovery probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
     /// Whether the calling user has a linked account in the vault.
     pub account_linked: bool,
     /// Non-secret display name of the linked account, when present.
@@ -245,6 +253,9 @@ pub fn provider_status_wire(status: ProviderStatus) -> ProviderStatusWire {
             .collect(),
         account_optional: status.descriptor.account_optional,
         health: status.health.as_str(),
+        health_state: status.health_state.as_str(),
+        degraded_reason: status.degraded_reason,
+        retry_after_secs: status.retry_after_secs,
         account_linked: status.account_linked,
         account_display: status.account_display,
         setup: None,
@@ -296,5 +307,66 @@ pub fn provider_item_wire(item: ProviderItem) -> ProviderItemWire {
         provider_liked: s.provider_liked,
         region: s.region,
         meta: item_meta_wire(s.meta),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use timbre_kernel::entity::{Delivery, ProviderId};
+    use timbre_kernel::providers::{ProviderDescriptor, ProviderHealth, ProviderHealthState};
+
+    fn base_status() -> ProviderStatus {
+        ProviderStatus {
+            descriptor: ProviderDescriptor {
+                id: ProviderId::parse("ytm").expect("id"),
+                display_name: "YouTube Music".to_owned(),
+                version: "0.2.0".to_owned(),
+                auth_kind: ProviderAuthKind::Cookies,
+                deliveries: vec![Delivery::Bytes],
+                supports_search: true,
+                supports_collections: true,
+                capabilities: Vec::new(),
+                account_optional: false,
+            },
+            health: ProviderHealth::Ready,
+            health_state: ProviderHealthState::Healthy,
+            degraded_reason: None,
+            retry_after_secs: None,
+            account_linked: true,
+            account_display: Some("alice".to_owned()),
+        }
+    }
+
+    #[test]
+    fn provider_status_wire_health_fields_are_additive_and_backward_compatible() {
+        let healthy = serde_json::to_string(&provider_status_wire(base_status())).expect("json");
+        assert!(healthy.contains(r#""health":"ready""#), "{healthy}");
+        assert!(healthy.contains(r#""health_state":"healthy""#), "{healthy}");
+        assert!(!healthy.contains("degraded_reason"), "{healthy}");
+        assert!(!healthy.contains("retry_after_secs"), "{healthy}");
+
+        let mut degraded = base_status();
+        degraded.health_state = ProviderHealthState::AuthExpired;
+        degraded.degraded_reason = Some("authentication expired; re-login required".to_owned());
+        degraded.retry_after_secs = Some(300);
+        let degraded_json = serde_json::to_string(&provider_status_wire(degraded)).expect("json");
+        assert!(
+            degraded_json.contains(r#""health":"ready""#),
+            "{degraded_json}"
+        );
+        assert!(
+            degraded_json.contains(r#""health_state":"auth_expired""#),
+            "{degraded_json}"
+        );
+        assert!(
+            degraded_json
+                .contains(r#""degraded_reason":"authentication expired; re-login required""#),
+            "{degraded_json}"
+        );
+        assert!(
+            degraded_json.contains(r#""retry_after_secs":300"#),
+            "{degraded_json}"
+        );
     }
 }

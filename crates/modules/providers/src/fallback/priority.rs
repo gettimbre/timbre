@@ -109,6 +109,7 @@ pub(crate) fn eligible_providers(
             let id = &slot.descriptor.id;
             origin != Some(id)
                 && slot.health == ProviderHealth::Ready
+                && core.breaker.allows_speculative(id)
                 && slot.descriptor.supports_search
                 && slot
                     .descriptor

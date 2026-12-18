@@ -12,10 +12,11 @@ use timbre_kernel::http::Chunks;
 use timbre_kernel::media::{Asset, AssetMeta, AssetValidator, Outcome, RangeAsk};
 use timbre_kernel::{Ctx, Fallible};
 
+use crate::cache::{CachedTrackMeta, StreamCache};
 use crate::config::DIRECT_CHUNK_BYTES;
 use crate::failures::StreamFailure;
 use crate::ledger::Ledger;
-use crate::permits::PermitGuard;
+use crate::permits::{PermitGuard, PermitPool, permit_key, principal_user};
 use crate::pull::{PullStep, StepProducer, StepStream};
 
 /// Opened, verified library track ready for direct delivery.
@@ -61,6 +62,89 @@ impl DirectAsset {
             permit,
         }
     }
+
+    /// Wrap an already-validated disk file from the bounded stream cache for
+    /// full RFC 9110 `Range` delivery.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors `from_opened` with explicit cache metadata and permit"
+    )]
+    pub(crate) fn from_cached(
+        ctx: Ctx,
+        started: Instant,
+        file: File,
+        fs_meta: &Metadata,
+        cache_meta: CachedTrackMeta,
+        track_id: String,
+        user: Option<String>,
+        permit: Arc<PermitGuard>,
+    ) -> Self {
+        let size = fs_meta.len();
+        let modified = fs_meta.modified().unwrap_or(UNIX_EPOCH);
+        let validator = build_validator(fs_meta, size, modified);
+        let bitrate = cache_meta.bitrate_kbps.unwrap_or(0);
+        let ledger = Ledger::for_cached(
+            ctx.clone(),
+            started,
+            track_id,
+            user,
+            cache_meta.codec.clone(),
+            bitrate,
+        );
+        let meta = AssetMeta {
+            size,
+            // Cached remote bytes keep remote HTTP semantics (strong `ETag`, no
+            // disk-cache `Last-Modified` that could be confused with a local file).
+            modified: None,
+            validator,
+            mime: Cow::Owned(cache_meta.content_type),
+            container: cache_meta.container,
+            codec: cache_meta.codec,
+        };
+        Self {
+            ctx,
+            file: Mutex::new(file),
+            meta,
+            ledger,
+            permit,
+        }
+    }
+}
+
+/// Open a remote track directly from the bounded disk stream cache when present.
+pub(crate) async fn open_cached(
+    ctx: &Ctx,
+    stream_cache: &Arc<StreamCache>,
+    direct_pool: &Arc<PermitPool>,
+    track_id: &str,
+) -> Fallible<Option<Box<dyn Asset>>> {
+    if !stream_cache.is_enabled() {
+        return Ok(None);
+    }
+    let started = Instant::now();
+    let cache = Arc::clone(stream_cache);
+    let work_ctx = ctx.clone();
+    let tid = track_id.to_owned();
+    let Some((file, fs_meta, cache_meta)) = ctx
+        .blocking(move || cache.open_cached(&work_ctx, &tid))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let key = permit_key(ctx);
+    let user = principal_user(ctx);
+    let permit = direct_pool.acquire(ctx, &key)?;
+    let asset = DirectAsset::from_cached(
+        ctx.clone(),
+        started,
+        file,
+        &fs_meta,
+        cache_meta,
+        track_id.to_owned(),
+        user,
+        permit,
+    );
+    Ok(Some(Box::new(asset) as Box<dyn Asset>))
 }
 
 impl Asset for DirectAsset {

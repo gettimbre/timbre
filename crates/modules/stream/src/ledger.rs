@@ -41,6 +41,38 @@ impl Ledger {
         codec: String,
         bitrate_kbps: u32,
     ) -> Self {
+        Self::for_asset_mode(ctx, started, track, user, "direct", codec, bitrate_kbps)
+    }
+
+    /// Ledger for a remote track served directly from the disk stream cache.
+    pub(crate) fn for_cached(
+        ctx: Ctx,
+        started: Instant,
+        track: String,
+        user: Option<String>,
+        codec: String,
+        bitrate_kbps: u32,
+    ) -> Self {
+        Self::for_asset_mode(
+            ctx,
+            started,
+            track,
+            user,
+            "stream_cache",
+            codec,
+            bitrate_kbps,
+        )
+    }
+
+    fn for_asset_mode(
+        ctx: Ctx,
+        started: Instant,
+        track: String,
+        user: Option<String>,
+        mode: &'static str,
+        codec: String,
+        bitrate_kbps: u32,
+    ) -> Self {
         Self {
             ctx,
             started,
@@ -48,7 +80,7 @@ impl Ledger {
             track,
             user,
             client: String::new(),
-            mode: "direct",
+            mode,
             codec,
             bitrate_kbps,
             outcome: "error",

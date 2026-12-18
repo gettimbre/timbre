@@ -80,7 +80,13 @@ impl ProviderDiscovery for ProvidersService {
                 "This provider does not offer lyrics.",
             )
             .await?;
-            client.lyrics(account, &track, BROWSE_TIMEOUT).await
+            core.call_provider(
+                &ctx,
+                &provider,
+                "lyrics",
+                client.lyrics(account, &track, BROWSE_TIMEOUT),
+            )
+            .await
         })
     }
 
@@ -104,8 +110,13 @@ impl ProviderDiscovery for ProvidersService {
                 "This provider does not offer album pages.",
             )
             .await?;
-            let mut page = client
-                .album(&provider, account, &album, BROWSE_TIMEOUT)
+            let mut page = core
+                .call_provider(
+                    &ctx,
+                    &provider,
+                    "album",
+                    client.album(&provider, account, &album, BROWSE_TIMEOUT),
+                )
                 .await?;
             admit(
                 &core,
@@ -139,8 +150,13 @@ impl ProviderDiscovery for ProvidersService {
                 "This provider does not offer artist pages.",
             )
             .await?;
-            let mut page = client
-                .artist(&provider, account, &artist, BROWSE_TIMEOUT)
+            let mut page = core
+                .call_provider(
+                    &ctx,
+                    &provider,
+                    "artist",
+                    client.artist(&provider, account, &artist, BROWSE_TIMEOUT),
+                )
                 .await?;
             admit(
                 &core,
@@ -178,8 +194,13 @@ impl ProviderDiscovery for ProvidersService {
                 "This provider does not offer related tracks.",
             )
             .await?;
-            let mut resp = client
-                .related(&provider, account, &seed, limit, offset, BROWSE_TIMEOUT)
+            let mut resp = core
+                .call_provider(
+                    &ctx,
+                    &provider,
+                    "related",
+                    client.related(&provider, account, &seed, limit, offset, BROWSE_TIMEOUT),
+                )
                 .await?;
             admit(&core, &ctx, &user, &provider, &mut resp.items);
             let next = next_cursor(resp.has_more, offset, resp.items.len());
@@ -210,7 +231,14 @@ impl ProviderDiscovery for ProvidersService {
                 "This provider does not offer stations.",
             )
             .await?;
-            let mut batch = client.station(account, &request, BROWSE_TIMEOUT).await?;
+            let mut batch = core
+                .call_provider(
+                    &ctx,
+                    &request.provider,
+                    "station",
+                    client.station(account, &request, BROWSE_TIMEOUT),
+                )
+                .await?;
             admit(&core, &ctx, &user, &request.provider, &mut batch.items);
             Ok(batch)
         })
@@ -254,9 +282,13 @@ impl ProviderDiscovery for ProvidersService {
             let Some(account) = core.load_account_for(&ctx, &user, &provider).await? else {
                 return Err(ProvidersFailure::RelinkRequired(provider.as_str().to_owned()).boxed());
             };
-            client
-                .library_write(Some(account), &change, BROWSE_TIMEOUT)
-                .await?;
+            core.call_provider(
+                &ctx,
+                &provider,
+                "library_write",
+                client.library_write(Some(account), &change, BROWSE_TIMEOUT),
+            )
+            .await?;
             if let Some(cache) = core.snapshots() {
                 cache.invalidate_user_provider(&user, &provider);
             }

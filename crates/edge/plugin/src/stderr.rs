@@ -93,18 +93,11 @@ impl StderrRateLimiter {
     }
 }
 
-/// Sanitize raw untrusted `stderr` bytes into safe single-line text.
+/// Sanitize raw untrusted `stderr` bytes into safe single-line text, scrubbing
+/// embedded credentials (proxy URL userinfo, auth headers, tokens, and cookies).
 pub fn sanitize_stderr_line(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ch.is_control() && ch != '\t' {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    timbre_kernel::sanitize_single_line(&text)
 }
 
 /// Drain a plugin's `stderr` stream until EOF, enforcing the 8 KiB line cap
@@ -211,5 +204,30 @@ fn append_capped(out: &mut Vec<u8>, slice: &[u8], cap: usize, truncated: &mut bo
         *truncated = true;
     } else {
         out.extend_from_slice(slice);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_stderr_line;
+
+    #[test]
+    fn sanitize_stderr_line_redacts_proxy_credentials_and_auth_headers() {
+        let raw = b"dialing socks5h://alice:MyS3cret@proxy.lan:1080 failed (Proxy-Authorization: Basic YWxpY2U6TXlTM2NyZXQ=)\x07";
+        let clean = sanitize_stderr_line(raw);
+        assert!(
+            !clean.contains("MyS3cret"),
+            "leaked socks5 password: {clean}"
+        );
+        assert!(!clean.contains("alice:"), "leaked socks5 user: {clean}");
+        assert!(
+            !clean.contains("YWxpY2U6TXlTM2NyZXQ="),
+            "leaked basic auth: {clean}"
+        );
+        assert!(
+            !clean.contains('\x07'),
+            "control char not stripped: {clean}"
+        );
+        assert!(clean.contains("@proxy.lan:1080"), "endpoint lost: {clean}");
     }
 }

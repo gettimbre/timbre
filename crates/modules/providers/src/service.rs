@@ -3,6 +3,7 @@
 use crate::accounts::AccountIndex;
 use crate::art::RemoteArt;
 use crate::browse;
+use crate::circuit::CircuitBreaker;
 use crate::config::Settings;
 use crate::failures::ProvidersFailure;
 use crate::fallback::Fallbacks;
@@ -42,6 +43,7 @@ pub(crate) struct ProvidersCore {
     pub(crate) art: RemoteArt,
     pub(crate) fallbacks: Fallbacks,
     pub(crate) pending_links: PendingLinks,
+    pub(crate) breaker: Arc<CircuitBreaker>,
 }
 
 impl ProvidersCore {
@@ -78,13 +80,7 @@ impl ProvidersCore {
         let Some(slot) = self.supervisor.summary(provider) else {
             return Err(ProvidersFailure::UnknownProvider(provider.as_str().to_owned()).boxed());
         };
-        let summary = self.accounts.get(user, provider);
-        Ok(ProviderStatus {
-            descriptor: slot.descriptor,
-            health: slot.health,
-            account_linked: summary.is_some(),
-            account_display: summary.and_then(|s| s.display),
-        })
+        Ok(self.status_from_slot(user, slot))
     }
 }
 
@@ -115,19 +111,10 @@ impl Providers for ProvidersService {
         let user = user.clone();
         Box::pin(async move {
             let slots = core.supervisor.summaries();
-            let statuses = slots
+            Ok(slots
                 .into_iter()
-                .map(|slot| {
-                    let summary = core.accounts.get(&user, &slot.descriptor.id);
-                    ProviderStatus {
-                        descriptor: slot.descriptor,
-                        health: slot.health,
-                        account_linked: summary.is_some(),
-                        account_display: summary.and_then(|s| s.display),
-                    }
-                })
-                .collect();
-            Ok(statuses)
+                .map(|slot| core.status_from_slot(&user, slot))
+                .collect())
         })
     }
 
@@ -208,6 +195,7 @@ impl Providers for ProvidersService {
             core.locators.invalidate_user_provider(&user, &provider);
             core.fallbacks.clear_refusal(&user, &provider);
             core.fallbacks.forget_user(&user);
+            core.breaker.reset(Some(&ctx), &provider, "account_linked");
             log!(
                 ctx,
                 info,

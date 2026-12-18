@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Settings the host sets on its own and never accepts as a declared field.
-pub const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL"];
+pub const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL", "TIMBRE_PROVIDER_PROXY"];
 
 /// Settings ending in one of these name a program or file to run or load;
 /// the host takes them from `timbre.toml` only and never offers them in setup.
@@ -217,6 +217,7 @@ mod tests {
             "TIMBRE_",
             "TIMBRE_lower",
             "TIMBRE_PROXY_URL",
+            "TIMBRE_PROVIDER_PROXY",
             "TIMBRE_TOOL_BIN",
             "TIMBRE_STORE_PATH",
         ] {

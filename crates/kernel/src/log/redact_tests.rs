@@ -34,8 +34,30 @@ fn secret_field_keys_protect_credentials_without_hiding_error_codes() {
     assert!(is_secret_field_key("authorization"));
     assert!(is_secret_field_key("access_token"));
     assert!(is_secret_field_key("password"));
+    assert!(is_secret_field_key("proxy_url"));
+    assert!(is_secret_field_key("HTTP_PROXY"));
+    assert!(is_secret_field_key("HTTPS_PROXY"));
+    assert!(is_secret_field_key("ALL_PROXY"));
+    assert!(is_secret_field_key("TIMBRE_PROVIDER_PROXY"));
+    assert!(!is_secret_field_key("proxy"));
     assert!(!is_secret_field_key("code"));
     assert!(!is_secret_field_key("reason"));
     assert!(!is_secret_field_key("art_key"));
     assert!(!is_secret_field_key("provider"));
+}
+
+#[test]
+fn redactor_scrubs_proxy_url_credentials_for_socks5h_and_http() {
+    let raw =
+        "dialing socks5h://alice:SuperSecret99@proxy.lan:1080 and http://u:p4ss@10.0.0.2:3128";
+    let clean = sanitize_single_line(raw);
+    assert!(!clean.contains("SuperSecret99"), "leaked password: {clean}");
+    assert!(!clean.contains("alice:"), "leaked username: {clean}");
+    assert!(
+        !clean.contains("p4ss"),
+        "leaked http proxy password: {clean}"
+    );
+    assert!(clean.contains("socks5h://"), "{clean}");
+    assert!(clean.contains("@proxy.lan:1080"), "{clean}");
+    assert!(clean.contains("@10.0.0.2:3128"), "{clean}");
 }

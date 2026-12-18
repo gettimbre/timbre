@@ -6,6 +6,7 @@
 mod accounts;
 mod art;
 mod browse;
+mod circuit;
 mod config;
 mod discovery;
 pub mod failures;

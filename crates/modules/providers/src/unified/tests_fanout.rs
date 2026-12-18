@@ -107,6 +107,7 @@ fn slot(
         },
         health,
         requires_account,
+        last_error: None,
     }
 }
 
@@ -259,4 +260,91 @@ fn hung_provider_times_out_at_wall_deadline_without_dropping_fast_results() {
     assert_eq!(outcomes[0].items.len(), 10);
     assert_eq!(outcomes[1].status.state, UnifiedSourceState::TimedOut);
     assert_eq!(outcomes[1].status.error.as_deref(), Some("plugin.timeout"));
+}
+
+#[test]
+fn open_circuit_breaker_skips_provider_in_zero_ms_and_recovers_on_reset() {
+    use timbre_edge_plugin::failures::PluginFailure;
+    use timbre_kernel::entity::{EntityKind, EntityRef};
+    use timbre_kernel::providers::PlaybackFallback;
+
+    let service = crate::service::ProvidersService::new();
+    let core = Arc::clone(&service.core);
+    let resources = timbre_kernel::Resources::new()
+        .with(Arc::new(timbre_edge_config::Config::empty()))
+        .expect("config resource");
+    let kernel = Registry::new().finish_with_resources(
+        Logger::new(
+            LogFilter::parse("error").unwrap_or_default(),
+            Format::Json,
+            Box::new(timbre_kernel::testing::Shared::default()),
+            timbre_kernel::testing::fixed,
+        ),
+        Arc::new(timbre_kernel::ThreadRuntime::new()),
+        resources,
+    );
+    let ctx = Ctx::root(&kernel);
+    let settings = crate::config::Settings::load(&ctx).expect("default settings");
+    core.configure(settings);
+    let alice = UserName::parse_canonical("alice").expect("alice");
+    let ytm = ProviderId::parse("ytmusic").expect("ytmusic");
+    let slots = vec![
+        slot(
+            "soundcloud",
+            "SoundCloud",
+            ProviderHealth::Ready,
+            true,
+            false,
+            vec![Delivery::Bytes],
+        ),
+        slot(
+            "ytmusic",
+            "YouTube Music",
+            ProviderHealth::Ready,
+            true,
+            false,
+            vec![Delivery::Bytes],
+        ),
+    ];
+
+    // Trip the breaker on ytmusic with 3 consecutive IpBlocked failures.
+    let err = PluginFailure::RpcError {
+        remote_code: "RATE_LIMITED".to_owned(),
+        message: "HTTP 429 bot check".to_owned(),
+        retryable: true,
+        status: 502,
+    };
+    for _ in 0..3 {
+        core.breaker.record_failure(&ctx, &ytm, &err, false);
+    }
+
+    // Unified search skips ytmusic immediately while keeping soundcloud active.
+    let (active, skipped) = partition_providers(&core, &alice, &slots);
+    assert_eq!(
+        active.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["soundcloud"]
+    );
+    assert!(skipped.iter().any(|s| {
+        s.source == "ytmusic"
+            && s.state == UnifiedSourceState::Skipped
+            && s.error.as_deref() == Some("ip_blocked")
+    }));
+
+    // Smart Source Fallback skips ytmusic as its own source immediately.
+    let ytm_track = EntityRef::parse_wire(EntityKind::Track, "ytmusic~vid123").expect("ytm track");
+    let sc_track = EntityRef::parse_wire(EntityKind::Track, "soundcloud~sc1").expect("sc track");
+    assert!(service.skips_own(&alice, &ytm_track));
+    assert!(!service.skips_own(&alice, &sc_track));
+
+    // Resetting the breaker (e.g. after re-login/reload) restores ytmusic immediately.
+    core.breaker.reset(Some(&ctx), &ytm, "account_linked");
+    let (active_after, _) = partition_providers(&core, &alice, &slots);
+    assert_eq!(
+        active_after
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["soundcloud", "ytmusic"]
+    );
+    assert!(!service.skips_own(&alice, &ytm_track));
 }

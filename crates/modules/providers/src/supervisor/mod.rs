@@ -25,6 +25,7 @@ pub(crate) struct SlotSummary {
     pub(crate) descriptor: ProviderDescriptor,
     pub(crate) health: ProviderHealth,
     pub(crate) requires_account: bool,
+    pub(crate) last_error: Option<String>,
 }
 
 /// What the setup view of one provider is computed from.
@@ -204,6 +205,7 @@ impl SupervisorPool {
                     slot.client = Some(client);
                     slot.fallback_health = ProviderHealth::Ready;
                     slot.last_error = None;
+                    core.breaker.reset(Some(ctx), provider, "reloaded");
                 }
                 Err(err) => {
                     slot.fallback_health = ProviderHealth::Failed;
@@ -339,6 +341,7 @@ fn summarize(slot: &ProviderSlot) -> SlotSummary {
         descriptor: slot.descriptor(),
         health: slot.health(),
         requires_account: slot.requires_account(),
+        last_error: slot.last_error.clone(),
     }
 }
 

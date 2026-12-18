@@ -7,6 +7,7 @@
 pub mod checksum;
 pub mod credit;
 pub mod failures;
+mod failures_classify;
 #[cfg(test)]
 mod failures_tests;
 pub mod frame;

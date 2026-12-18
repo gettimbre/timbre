@@ -236,6 +236,16 @@ fn smart_enabled(core: &ProvidersCore) -> bool {
         .is_ok_and(|settings| settings.fallback_enabled && settings.smart_resolver_enabled)
 }
 
+fn target_circuit_open(core: &ProvidersCore, found: &ResolvedFallback) -> bool {
+    match &found.target {
+        timbre_kernel::providers::FallbackTarget::Library { .. } => false,
+        timbre_kernel::providers::FallbackTarget::Remote { track } => track
+            .source
+            .provider()
+            .is_some_and(|provider| core.breaker.is_open(provider)),
+    }
+}
+
 impl PlaybackFallback for ProvidersService {
     fn applies_to(&self, failure: &dyn Failure) -> bool {
         enabled(&self.core) && policy::applies_to(failure)
@@ -249,14 +259,15 @@ impl PlaybackFallback for ProvidersService {
             .fallbacks
             .recall(&(user.clone(), track.clone()))
             .and_then(|Recalled(found)| found)
+            .filter(|hit| !target_circuit_open(&self.core, hit))
     }
 
     fn skips_own(&self, user: &UserName, track: &EntityRef) -> bool {
         enabled(&self.core)
-            && track
-                .source
-                .provider()
-                .is_some_and(|provider| self.core.fallbacks.is_refused(user, provider))
+            && track.source.provider().is_some_and(|provider| {
+                self.core.fallbacks.is_refused(user, provider)
+                    || self.core.breaker.is_open(provider)
+            })
     }
 
     fn resolve(
@@ -273,7 +284,12 @@ impl PlaybackFallback for ProvidersService {
                 return Ok(None);
             }
             if let Some(Recalled(found)) = core.fallbacks.recall(&key) {
-                return Ok(found);
+                match found {
+                    Some(hit) if target_circuit_open(&core, &hit) => {
+                        core.fallbacks.forget(&key);
+                    }
+                    other => return Ok(other),
+                }
             }
             run_resolution(&core, &ctx, key, false).await
         })
@@ -293,7 +309,11 @@ impl PlaybackFallback for ProvidersService {
                 return Ok(None);
             }
             if let Some(Recalled(Some(hit))) = core.fallbacks.recall(&key) {
-                return Ok(Some(hit));
+                if target_circuit_open(&core, &hit) {
+                    core.fallbacks.forget(&key);
+                } else {
+                    return Ok(Some(hit));
+                }
             }
             if core.fallbacks.is_preferred_miss(&key) {
                 return Ok(None);
@@ -328,6 +348,7 @@ async fn run_resolution(
                 let cfg_hash = priority::config_fingerprint(&leader_core, user);
                 if !leader_core.fallbacks.db_bypassed(&leader_key)
                     && let Some(hit) = cache_db::load(&leader_ctx, user, track, &cfg_hash).await
+                    && !target_circuit_open(&leader_core, &hit)
                 {
                     leader_core
                         .fallbacks

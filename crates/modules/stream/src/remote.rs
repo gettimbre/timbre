@@ -2,6 +2,8 @@
 //! `409 stream.client_drm` enforcement) with full `stream.audio_served`
 //! ledger accounting.
 
+use crate::cache::StreamCache;
+use crate::cache::tee::{RemoteCacheTarget, TempStreamWriter};
 use crate::failures::StreamFailure;
 use crate::ledger::Ledger;
 use crate::permits::{PermitGuard, PermitPool, permit_key};
@@ -90,6 +92,8 @@ pub(crate) async fn head_remote(
 pub(crate) async fn open_remote(
     ctx: &Ctx,
     direct_pool: &Arc<PermitPool>,
+    stream_cache: &Arc<StreamCache>,
+    orig_track: &EntityRef,
     track: EntityRef,
     track_wire: String,
     offset: Duration,
@@ -99,6 +103,15 @@ pub(crate) async fn open_remote(
     let providers = require_providers(ctx)?;
     let key = permit_key(ctx);
     let permit = direct_pool.acquire(ctx, &key)?;
+    let cache_target = RemoteCacheTarget::from_providers(
+        stream_cache,
+        &*providers,
+        &user,
+        orig_track,
+        &track,
+        track_wire.clone(),
+    );
+
     let opened = providers
         .open(ctx, &user, track, Vec::new(), offset)
         .await?;
@@ -119,9 +132,14 @@ pub(crate) async fn open_remote(
                 meta,
                 ledger,
                 permit,
+                cache_target,
             })))
         }
         Opened::Timed(mut timed) => {
+            let writer = offset
+                .is_zero()
+                .then(|| cache_target.start_timed(ctx, &timed))
+                .flatten();
             let ledger = Ledger::for_remote_timed(
                 ctx.clone(),
                 started,
@@ -134,6 +152,7 @@ pub(crate) async fn open_remote(
                 inner: timed.body,
                 ledger,
                 _permit: permit,
+                writer: Mutex::new(writer),
                 finished: false,
             });
             Ok(OpenedStream::Timed(timed))
@@ -198,6 +217,7 @@ struct RemoteByteAsset {
     meta: AssetMeta,
     ledger: Ledger,
     permit: Arc<PermitGuard>,
+    cache_target: RemoteCacheTarget,
 }
 
 impl Asset for RemoteByteAsset {
@@ -211,7 +231,7 @@ impl Asset for RemoteByteAsset {
         asked: RangeAsk,
         client: Option<&str>,
     ) -> Option<Pin<Box<dyn Chunks + Send + Sync>>> {
-        let span = match outcome {
+        let (span, full_transfer) = match outcome {
             Outcome::NotModified | Outcome::Unsatisfiable | Outcome::HeadOnly => {
                 self.ledger.set_delivery(outcome, asked, client, Some(0));
                 self.ledger.mark_done();
@@ -225,20 +245,25 @@ impl Asset for RemoteByteAsset {
                     self.ledger.mark_done();
                     return None;
                 }
-                ByteSpan::new(0, remaining.saturating_sub(1))?
+                (ByteSpan::new(0, remaining.saturating_sub(1))?, true)
             }
             Outcome::Partial(span) => {
                 self.ledger
                     .set_delivery(outcome, asked, client, Some(span.len()));
-                span
+                let covers_all = span.start() == 0 && span.len() == self.meta.size;
+                (span, covers_all)
             }
         };
+        let writer = full_transfer
+            .then(|| self.cache_target.start_bytes(&self.ctx, self.source.meta()))
+            .flatten();
         let opening = self.source.read(&self.ctx, span);
         Some(Box::pin(RemoteByteChunks {
             state: Mutex::new(ReadState::Opening {
                 _source: self.source,
                 fut: opening,
             }),
+            writer: Mutex::new(writer),
             ledger: self.ledger,
             _permit: self.permit,
         }))
@@ -258,6 +283,7 @@ struct RemoteByteChunks {
     /// Wrapped in `Mutex` only to satisfy `Chunks + Sync` for `BoxFuture` (`Send`);
     /// accessed lock-free via `get_mut` inside `poll_chunk`.
     state: Mutex<ReadState>,
+    writer: Mutex<Option<TempStreamWriter>>,
     ledger: Ledger,
     _permit: Arc<PermitGuard>,
 }
@@ -270,6 +296,10 @@ impl Chunks for RemoteByteChunks {
         loop {
             let this = self.as_mut().get_mut();
             let state = this.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+            let writer = this
+                .writer
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
             match state {
                 ReadState::Opening { fut, .. } => match fut.as_mut().poll(cx) {
                     Poll::Pending => return Poll::Pending,
@@ -277,6 +307,9 @@ impl Chunks for RemoteByteChunks {
                         *state = ReadState::Streaming(stream);
                     }
                     Poll::Ready(Err(err)) => {
+                        if let Some(w) = writer.as_mut() {
+                            w.abort();
+                        }
                         this.ledger.mark_error();
                         *state = ReadState::Done;
                         return Poll::Ready(Some(Err(err)));
@@ -285,15 +318,24 @@ impl Chunks for RemoteByteChunks {
                 ReadState::Streaming(stream) => match stream.as_mut().poll_chunk(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Some(Ok(bytes))) => {
+                        if let Some(w) = writer.as_mut() {
+                            w.write_chunk(&bytes);
+                        }
                         this.ledger.record_bytes(bytes.len());
                         return Poll::Ready(Some(Ok(bytes)));
                     }
                     Poll::Ready(Some(Err(err))) => {
+                        if let Some(w) = writer.as_mut() {
+                            w.abort();
+                        }
                         this.ledger.mark_error();
                         *state = ReadState::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
                     Poll::Ready(None) => {
+                        if let Some(w) = writer.as_mut() {
+                            w.finish_eof();
+                        }
                         this.ledger.mark_done();
                         *state = ReadState::Done;
                         return Poll::Ready(None);
@@ -309,6 +351,7 @@ struct LoggedChunks {
     inner: Pin<Box<dyn Chunks + Send + Sync>>,
     ledger: Ledger,
     _permit: Arc<PermitGuard>,
+    writer: Mutex<Option<TempStreamWriter>>,
     finished: bool,
 }
 
@@ -321,18 +364,31 @@ impl Chunks for LoggedChunks {
         if this.finished {
             return Poll::Ready(None);
         }
+        let writer = this
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         match this.inner.as_mut().poll_chunk(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(bytes))) => {
+                if let Some(w) = writer.as_mut() {
+                    w.write_chunk(&bytes);
+                }
                 this.ledger.record_bytes(bytes.len());
                 Poll::Ready(Some(Ok(bytes)))
             }
             Poll::Ready(Some(Err(err))) => {
+                if let Some(w) = writer.as_mut() {
+                    w.abort();
+                }
                 this.ledger.mark_error();
                 this.finished = true;
                 Poll::Ready(Some(Err(err)))
             }
             Poll::Ready(None) => {
+                if let Some(w) = writer.as_mut() {
+                    w.finish_eof();
+                }
                 this.ledger.mark_done();
                 this.finished = true;
                 Poll::Ready(None)

@@ -60,7 +60,7 @@ async fn http_connect_proxy_tunnel_auth_and_ssrf_guards() {
         }
     });
 
-    let (ctx, _logs) = common::test_ctx();
+    let (ctx, logs) = common::test_ctx();
     let mut policy = common::loopback_policy(&[target_addr.port()]);
     policy.proxy_url = Some(Secret::new(format!("http://u:p@{connect_addr}")));
     let fetcher = Fetcher::new(policy).expect("connect fetcher");
@@ -107,6 +107,18 @@ async fn http_connect_proxy_tunnel_auth_and_ssrf_guards() {
         .err()
         .expect("targeting proxy host:port forbidden");
     assert_eq!(self_err.code(), HOST_FORBIDDEN);
+
+    let all_logs = logs.text();
+    assert!(
+        all_logs.contains(&format!("http://{connect_addr}")),
+        "expected redacted proxy endpoint in logs: {all_logs}"
+    );
+    for secret in ["u:p@", "u:wrong@", "dTpw"] {
+        assert!(
+            !all_logs.contains(secret),
+            "proxy secret `{secret}` leaked into logs: {all_logs}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -142,7 +154,7 @@ async fn socks5h_proxy_tunnel_auth_and_domain_bind_drain() {
         let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
     });
 
-    let (ctx, _logs) = common::test_ctx();
+    let (ctx, logs) = common::test_ctx();
     let mut socks_policy = common::loopback_policy(&[target_addr.port()]);
     socks_policy.fetch_hosts.push("remote.example".to_owned());
     socks_policy.proxy_url = Some(Secret::new(format!("socks5h://u:p@{socks_addr}")));
@@ -155,4 +167,14 @@ async fn socks5h_proxy_tunnel_auth_and_domain_bind_drain() {
         .await
         .expect("SOCKS5h tunnel succeeds");
     assert_eq!(socks_resp.bytes, b"ok:identity:");
+
+    let all_logs = logs.text();
+    assert!(
+        all_logs.contains(&format!("socks5h://{socks_addr}")),
+        "expected redacted socks5h endpoint in logs: {all_logs}"
+    );
+    assert!(
+        !all_logs.contains("u:p@"),
+        "socks5h credentials leaked into logs: {all_logs}"
+    );
 }

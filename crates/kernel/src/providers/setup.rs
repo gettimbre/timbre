@@ -12,7 +12,7 @@ pub const MAX_CONFIG_VALUE_BYTES: usize = 4096;
 
 /// Settings the host sets on its own; a plugin may neither declare nor
 /// receive them through stored overrides.
-const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL"];
+const RESERVED_CONFIG_KEYS: &[&str] = &["TIMBRE_PROXY_URL", "TIMBRE_PROVIDER_PROXY"];
 
 /// A setting that names a program or file for the plugin to run or load is
 /// operator-only: it may come from `timbre.toml`, never from a stored
@@ -311,6 +311,7 @@ mod tests {
             "TIMBRE_app",
             "TIMBRE_A-B",
             "TIMBRE_PROXY_URL",
+            "TIMBRE_PROVIDER_PROXY",
             "timbre_x",
             "TIMBRE_DOWNLOADER_BIN",
             "TIMBRE_COOKIES_PATH",

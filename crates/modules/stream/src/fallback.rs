@@ -6,6 +6,7 @@
 //! again, so the decision, `HEAD` and every range request of one playback
 //! read the same bytes.
 
+use crate::cache::StreamCache;
 use crate::failures::StreamFailure;
 use crate::log_events::{FALLBACK_RESOLVED, SOURCE_FAILED};
 use crate::permits::PermitPool;
@@ -151,20 +152,40 @@ fn serve_or_forget<T>(
 pub(crate) async fn open_stream(
     ctx: &Ctx,
     direct_pool: &Arc<PermitPool>,
+    stream_cache: &Arc<StreamCache>,
     track: EntityRef,
     track_wire: String,
     offset: Duration,
 ) -> Fallible<OpenedStream> {
-    let own = remote::open_remote(ctx, direct_pool, track.clone(), track_wire.clone(), offset);
+    let orig_track = track.clone();
+    let own = remote::open_remote(
+        ctx,
+        direct_pool,
+        stream_cache,
+        &orig_track,
+        track.clone(),
+        track_wire.clone(),
+        offset,
+    );
     with_fallback(ctx, &track, own, |found| {
         let track_wire = track_wire.clone();
+        let orig_track = orig_track.clone();
         async move {
             match found.target {
                 FallbackTarget::Library { track_id } => Ok(OpenedStream::Asset(
                     open_local(ctx, direct_pool, track_id).await?,
                 )),
                 FallbackTarget::Remote { track } => {
-                    remote::open_remote(ctx, direct_pool, track, track_wire, offset).await
+                    remote::open_remote(
+                        ctx,
+                        direct_pool,
+                        stream_cache,
+                        &orig_track,
+                        track,
+                        track_wire,
+                        offset,
+                    )
+                    .await
                 }
             }
         }

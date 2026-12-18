@@ -127,13 +127,16 @@ fn error_response(
 /// Render any kernel [`Failure`] into the `/api/v1` JSON error envelope.
 #[must_use]
 pub fn from_failure(failure: &dyn Failure) -> Response {
-    error_response(
-        failure.status(),
-        failure.code(),
-        failure.public_message(),
-        failure.reason(),
-        None,
-    )
+    match failure.retry_after_secs() {
+        Some(secs) => from_failure_retry(failure, secs),
+        None => error_response(
+            failure.status(),
+            failure.code(),
+            failure.public_message(),
+            failure.reason(),
+            None,
+        ),
+    }
 }
 
 /// Returns `true` when `content_type` has MIME head `application/json`.

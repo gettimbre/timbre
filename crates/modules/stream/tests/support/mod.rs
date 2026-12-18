@@ -6,6 +6,7 @@
 )]
 
 mod catalog;
+pub(crate) mod providers;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ use timbre_kernel::guard::{Denial, Extraction, Guard};
 use timbre_kernel::http::{Body, Chunks, Method, Request, Response};
 use timbre_kernel::identity::{Identity, Permission, UserName};
 use timbre_kernel::media::Media;
+use timbre_kernel::providers::Providers;
 use timbre_kernel::route::RouteMatch;
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
@@ -88,6 +90,15 @@ impl Drop for Harness {
 
 impl Harness {
     pub(crate) fn try_new(tag: &str, toml: &str, with_catalog: bool) -> Fallible<Self> {
+        Self::try_new_with_providers(tag, toml, with_catalog, None)
+    }
+
+    pub(crate) fn try_new_with_providers(
+        tag: &str,
+        toml: &str,
+        with_catalog: bool,
+        providers: Option<Arc<dyn Providers>>,
+    ) -> Fallible<Self> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -133,6 +144,9 @@ impl Harness {
                 .unwrap();
             cat
         });
+        if let Some(prov) = providers {
+            registry.provide::<dyn Providers>(prov).unwrap();
+        }
 
         let logs = Shared::default();
         let logger = Logger::new(

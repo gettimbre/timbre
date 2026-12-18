@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+mod cache;
 mod config;
 mod decide;
 mod direct;
@@ -26,15 +27,17 @@ use timbre_kernel::media::{
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, Registry};
 
+use crate::cache::{StreamCache, StreamCacheConfig};
 use crate::config::Settings;
 use crate::decide::decide_source;
-use crate::direct::DirectAsset;
+use crate::direct::{DirectAsset, open_cached};
 use crate::failures::StreamFailure;
 use crate::permits::{PermitPool, permit_key, principal_user};
 use crate::transcode::run_transcode;
 
 struct Configured {
     settings: Settings,
+    stream_cache: Arc<StreamCache>,
     direct_pool: Arc<PermitPool>,
     transcode_pool: Arc<PermitPool>,
 }
@@ -70,6 +73,7 @@ fn configure(ctx: &Ctx) -> Fallible {
         .get::<dyn StreamState>()
         .ok_or_else(|| StreamFailure::NotConfigured.boxed())?;
     let settings = Settings::load(ctx)?;
+    let stream_cache = StreamCache::new(StreamCacheConfig::load(ctx)?);
     let direct_pool = PermitPool::new(
         "direct",
         settings.max_concurrent_direct,
@@ -82,6 +86,7 @@ fn configure(ctx: &Ctx) -> Fallible {
     );
     let _ = holder.module().configured.set(Configured {
         settings,
+        stream_cache,
         direct_pool,
         transcode_pool,
     });
@@ -102,19 +107,27 @@ impl Media for StreamModule {
     fn open(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<Box<dyn Asset>>> {
         let ctx = ctx.clone();
         let track_id = track.to_owned();
-        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+        let configured = self
+            .configured()
+            .map(|c| (Arc::clone(&c.direct_pool), Arc::clone(&c.stream_cache)));
 
         Box::pin(async move {
-            let direct_pool = configured?;
+            let (direct_pool, stream_cache) = configured?;
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
                     return Ok(asset);
                 }
+                if let Some(asset) =
+                    open_cached(&ctx, &stream_cache, &direct_pool, &track_id).await?
+                {
+                    return Ok(asset);
+                }
                 return match fallback::open_stream(
                     &ctx,
                     &direct_pool,
+                    &stream_cache,
                     parsed,
                     track_id,
                     Duration::ZERO,
@@ -139,17 +152,33 @@ impl Media for StreamModule {
     ) -> BoxFuture<Fallible<OpenedStream>> {
         let ctx = ctx.clone();
         let track_id = track.to_owned();
-        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+        let configured = self
+            .configured()
+            .map(|c| (Arc::clone(&c.direct_pool), Arc::clone(&c.stream_cache)));
 
         Box::pin(async move {
-            let direct_pool = configured?;
+            let (direct_pool, stream_cache) = configured?;
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
                     return Ok(OpenedStream::Asset(asset));
                 }
-                return fallback::open_stream(&ctx, &direct_pool, parsed, track_id, offset).await;
+                if offset.is_zero()
+                    && let Some(asset) =
+                        open_cached(&ctx, &stream_cache, &direct_pool, &track_id).await?
+                {
+                    return Ok(OpenedStream::Asset(asset));
+                }
+                return fallback::open_stream(
+                    &ctx,
+                    &direct_pool,
+                    &stream_cache,
+                    parsed,
+                    track_id,
+                    offset,
+                )
+                .await;
             }
             Ok(OpenedStream::Asset(
                 open_local(&ctx, &direct_pool, track_id).await?,
@@ -160,14 +189,21 @@ impl Media for StreamModule {
     fn head_stream(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
         let ctx = ctx.clone();
         let track_id = track.to_owned();
-        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+        let configured = self
+            .configured()
+            .map(|c| (Arc::clone(&c.direct_pool), Arc::clone(&c.stream_cache)));
 
         Box::pin(async move {
-            let direct_pool = configured?;
+            let (direct_pool, stream_cache) = configured?;
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
+                    return Ok(StreamProbe::Asset(asset));
+                }
+                if let Some(asset) =
+                    open_cached(&ctx, &stream_cache, &direct_pool, &track_id).await?
+                {
                     return Ok(StreamProbe::Asset(asset));
                 }
                 return fallback::head(&ctx, &direct_pool, parsed, track_id).await;
@@ -215,15 +251,26 @@ impl Media for StreamModule {
     ) -> BoxFuture<Fallible<PlaybackDecision>> {
         let ctx = ctx.clone();
         let track_id = track.to_owned();
-        let configured = self.configured().map(|c| c.settings);
+        let configured = self
+            .configured()
+            .map(|c| (c.settings, Arc::clone(&c.stream_cache)));
 
         Box::pin(async move {
-            let settings = configured?;
+            let (settings, stream_cache) = configured?;
             let mut track_id = track_id;
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
                 let Some(local) = local_link::linked_local(&ctx, &track_id).await else {
+                    if let Some(meta) = stream_cache.lookup_meta(&track_id) {
+                        return Ok(PlaybackDecision::DirectPlay {
+                            container: meta.container,
+                            codec: meta.codec,
+                            bitrate_kbps: meta.bitrate_kbps,
+                            sample_rate: meta.sample_rate,
+                            channels: meta.channels,
+                        });
+                    }
                     return fallback::decide(&ctx, parsed).await;
                 };
                 local_link::note_substitution(&ctx, &track_id, &local);

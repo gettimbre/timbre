@@ -1,6 +1,9 @@
 //! Failure codes, protocol violation kinds, and typed failures for
 //! `timbre-edge-plugin`.
 
+use crate::failures_classify::{
+    is_auth_expired_rpc, is_ip_blocked_rpc, is_pending, is_slow_down, shareable,
+};
 use std::fmt;
 use timbre_kernel::{Failure, FailureCode};
 
@@ -317,6 +320,20 @@ impl Failure for PluginFailure {
             Self::RpcError {
                 status, message, ..
             } if shareable(*status, message) => message,
+            Self::RpcError {
+                remote_code,
+                message,
+                ..
+            } if is_ip_blocked_rpc(remote_code, message) => {
+                "This music provider is temporarily rate-limited or blocking requests."
+            }
+            Self::RpcError {
+                remote_code,
+                message,
+                ..
+            } if is_auth_expired_rpc(remote_code, message) => {
+                "This music provider's session expired; please sign in again."
+            }
             Self::RpcError { .. } => "The music provider returned an error.",
         }
     }
@@ -349,6 +366,16 @@ impl Failure for PluginFailure {
             Self::RpcError { status: 401, .. } => Some("relink_required"),
             Self::RpcError { status: 429, .. } => Some("rate_limited"),
             Self::RpcError {
+                remote_code,
+                message,
+                ..
+            } if is_ip_blocked_rpc(remote_code, message) => Some("ip_blocked"),
+            Self::RpcError {
+                remote_code,
+                message,
+                ..
+            } if is_auth_expired_rpc(remote_code, message) => Some("auth_expired"),
+            Self::RpcError {
                 status: 403 | 451, ..
             } => Some("access_denied"),
             Self::RpcError {
@@ -358,34 +385,4 @@ impl Failure for PluginFailure {
             Self::RpcError { .. } => Some("provider_error"),
         }
     }
-}
-
-/// Statuses whose plugin message tells the listener what to do next (link an
-/// account, wait, pick another track).
-const SHAREABLE_STATUSES: [u16; 7] = [401, 403, 404, 409, 410, 429, 451];
-const MAX_SHARED_MESSAGE_CHARS: usize = 240;
-
-/// Whether a plugin's own error message may reach the client: an actionable
-/// status and one short line of plain text with no link, since signed CDN
-/// URLs and stack traces must never leave the server.
-/// Device flow codes, in the SDK's spelling and the OAuth one.
-fn is_pending(code: &str) -> bool {
-    matches!(
-        code,
-        "auth_pending" | "auth.pending" | "authorization_pending"
-    )
-}
-
-fn is_slow_down(code: &str) -> bool {
-    matches!(code, "auth_slow_down" | "auth.slow_down" | "slow_down")
-}
-
-fn shareable(status: u16, message: &str) -> bool {
-    let trimmed = message.trim();
-    SHAREABLE_STATUSES.contains(&status)
-        && !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_SHARED_MESSAGE_CHARS
-        && !trimmed.chars().any(char::is_control)
-        && !trimmed.contains("://")
-        && !trimmed.contains('{')
 }

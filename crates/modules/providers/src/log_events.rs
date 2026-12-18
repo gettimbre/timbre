@@ -56,3 +56,11 @@ pub const UNIFIED_SEARCH: LogEvent = LogEvent::new("providers.unified_search");
 /// One source timed out or failed during unified federated search.
 pub const UNIFIED_SEARCH_SOURCE_FAILED: LogEvent =
     LogEvent::new("providers.unified_search_source_failed");
+/// Per-provider circuit breaker opened after consecutive errors or a failed probe.
+pub const CIRCUIT_OPENED: LogEvent = LogEvent::new("providers.circuit_opened");
+/// Per-provider circuit breaker admitted a single half-open recovery probe.
+pub const CIRCUIT_HALF_OPEN: LogEvent = LogEvent::new("providers.circuit_half_open");
+/// Per-provider circuit breaker closed after a successful probe, re-login, or reload.
+pub const CIRCUIT_CLOSED: LogEvent = LogEvent::new("providers.circuit_closed");
+/// A request was fast-failed in 0ms because the provider's circuit breaker is open.
+pub const CIRCUIT_SKIPPED: LogEvent = LogEvent::new("providers.circuit_skipped");

@@ -16,10 +16,12 @@ use std::time::Duration;
 
 mod discovery;
 mod fallback;
+mod health;
 mod setup;
 mod unified_search;
 pub use discovery::*;
 pub use fallback::*;
+pub use health::*;
 pub use setup::*;
 pub use unified_search::*;
 
@@ -156,34 +158,6 @@ pub enum ProviderAuthKind {
     Cookies,
 }
 
-/// Runtime supervisor health of one provider plugin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProviderHealth {
-    /// Handshake succeeded and health checks pass.
-    Ready,
-    /// Plugin process is spawning or warming up.
-    Starting,
-    /// Recent crashes/timeouts tripped backoff; serving degraded status.
-    Degraded,
-    /// Crash loop exceeded threshold; operator intervention required.
-    Failed,
-    /// Turned off by the operator; no process runs.
-    Disabled,
-}
-
-impl ProviderHealth {
-    /// Lowercase wire label.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Starting => "starting",
-            Self::Degraded => "degraded",
-            Self::Failed => "failed",
-            Self::Disabled => "disabled",
-        }
-    }
-}
-
 /// Live status of one registered provider for a requesting user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
@@ -191,6 +165,12 @@ pub struct ProviderStatus {
     pub descriptor: ProviderDescriptor,
     /// Current supervisor health.
     pub health: ProviderHealth,
+    /// Runtime health state combining supervisor health and circuit breaker.
+    pub health_state: ProviderHealthState,
+    /// Human-safe degradation reason when `health_state != Healthy`.
+    pub degraded_reason: Option<String>,
+    /// Seconds until the circuit breaker allows its next half-open probe.
+    pub retry_after_secs: Option<u64>,
     /// Whether `user` currently has a linked account in the vault.
     pub account_linked: bool,
     /// Non-secret display label for the linked account when present.

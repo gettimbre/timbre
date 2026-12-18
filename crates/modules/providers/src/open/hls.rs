@@ -107,7 +107,12 @@ async fn fetch_and_parse_manifest(
                 ctx.sleep(TRANSIENT_RETRY_DELAY).await;
                 continue;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if let Some(provider) = track.source.provider() {
+                    core.breaker.record_failure(ctx, provider, &*err, false);
+                }
+                return Err(err);
+            }
         };
         if matches!(resp.status, 401 | 403 | 410) && !relocated {
             relocated = true;
@@ -129,11 +134,15 @@ async fn fetch_and_parse_manifest(
             continue;
         }
         if !(200..300).contains(&resp.status) {
-            return Err(ProvidersFailure::UpstreamError(format!(
+            let err = ProvidersFailure::UpstreamError(format!(
                 "HLS manifest returned HTTP {}",
                 resp.status
             ))
-            .boxed());
+            .boxed();
+            if let Some(provider) = track.source.provider() {
+                core.breaker.record_failure(ctx, provider, &*err, false);
+            }
+            return Err(err);
         }
         let text = std::str::from_utf8(&resp.bytes).map_err(|_| {
             ProvidersFailure::UpstreamError("HLS manifest is not valid UTF-8".to_owned()).boxed()
@@ -150,6 +159,9 @@ async fn fetch_and_parse_manifest(
             }
             Err(err) => return Err(err),
         };
+        if let Some(provider) = track.source.provider() {
+            core.breaker.record_success(ctx, provider);
+        }
         return Ok((active, playlist));
     }
     Err(ProvidersFailure::UpstreamError("exhausted HLS manifest retries".to_owned()).boxed())

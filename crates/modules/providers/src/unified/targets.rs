@@ -68,6 +68,18 @@ pub(crate) fn partition_providers(
             });
             continue;
         }
+        let snap = core.breaker.snapshot(id);
+        if snap.is_open {
+            skipped.push(UnifiedSourceStatus {
+                source: id.as_str().to_owned(),
+                source_name: name,
+                state: UnifiedSourceState::Skipped,
+                item_count: 0,
+                elapsed_ms: 0,
+                error: Some(snap.health_state.as_str().to_owned()),
+            });
+            continue;
+        }
         if !slot.descriptor.supports_search {
             continue;
         }

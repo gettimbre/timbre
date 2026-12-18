@@ -11,8 +11,8 @@ use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Cursor, PageRequest};
 use timbre_kernel::providers::{
-    LIBRARY_SOURCE, ProviderCapability, ProviderDiscovery, ProviderHealth, ProviderStatus,
-    Providers, SearchQuery, StationAction, StationRequest,
+    LIBRARY_SOURCE, ProviderCapability, ProviderDiscovery, ProviderHealth, ProviderHealthState,
+    ProviderStatus, Providers, SearchQuery, StationAction, StationRequest,
 };
 use timbre_kernel::radio::AutoRadioTrack;
 
@@ -119,6 +119,7 @@ async fn provider_statuses(ctx: &Ctx, user: &UserName) -> Vec<ProviderStatus> {
 
 fn provider_ready_for_user(p: &ProviderStatus, cap: ProviderCapability) -> bool {
     p.health == ProviderHealth::Ready
+        && p.health_state == ProviderHealthState::Healthy
         && p.descriptor.supports(cap)
         && (p.descriptor.account_optional || p.account_linked)
 }
@@ -141,6 +142,7 @@ async fn try_start_station(
             .iter()
             .filter(|p| {
                 p.health == ProviderHealth::Ready
+                    && p.health_state == ProviderHealthState::Healthy
                     && p.descriptor.supports(ProviderCapability::Station)
                     && (p.account_linked || p.descriptor.account_optional)
             })

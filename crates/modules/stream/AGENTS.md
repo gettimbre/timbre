@@ -30,6 +30,16 @@ All keys reject unknown fields (`deny_unknown_fields`) and are validated during
 - `default_mp3_kbps`: default `128`, range `32..=320`
 - `default_aac_kbps`: default `128`, range `32..=320`
 
+## Config (`[stream_cache]`)
+
+Bounded LRU disk cache for fully streamed remote audio tracks (`deny_unknown_fields`, `TIMBRE_STREAM_CACHE__<KEY>` overrides apply):
+
+- `enabled`: default `true`
+- `dir`: optional directory path; default `<server.data_dir>/stream_cache`
+- `max_bytes`: default `10_737_418_240` (10 GiB); must be `> 0` when `enabled = true`
+
+Cached remote tracks are served straight from disk with full RFC 9110 `Range` support even when the originating provider is offline or degraded. Only complete non-preview transfers are persisted atomically via temp file + rename.
+
 ## Ports
 
 - Provides `timbre_kernel::media::Media`.
@@ -65,6 +75,10 @@ None.
 - `stream.source_substituted` (`SOURCE_SUBSTITUTED`, info): a remote id is served from its linked local file (`track`, `local`).
 - `stream.fallback_resolved` (`FALLBACK_RESOLVED`, info): a remote track is served from a fallback (`source_provider`, `resolved_source`, `match_method`, `elapsed_ms`).
 - `stream.local_link_failed` (`LOCAL_LINK_FAILED`, warn): the local link lookup failed and the remote source was used (`track`, `code`).
+- `stream.cache_hit` (`CACHE_HIT`, debug): remote track served directly from the bounded disk cache (`track`, `resolved_source`, `bytes`).
+- `stream.cache_stored` (`CACHE_STORED`, info): completed remote track committed atomically to disk cache (`track`, `resolved_source`, `codec`, `bytes`).
+- `stream.cache_evicted` (`CACHE_EVICTED`, debug): least-recently-used cached entries evicted to stay under `max_bytes` (`count`).
+- `stream.cache_write_failed` (`CACHE_WRITE_FAILED`, warn): non-fatal disk cache write failure (`track`, `reason`).
 
 ## Failures
 

@@ -3,6 +3,7 @@
 
 use crate::failures::FetchFailure;
 use crate::url::{ParsedHost, ParsedUrl};
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use timbre_kernel::{Fallible, Secret};
 
@@ -40,6 +41,15 @@ pub(crate) struct ProxyConfig {
     pub(crate) host: ParsedHost,
     pub(crate) port: u16,
     pub(crate) auth: Option<Secret<(String, String)>>,
+}
+
+impl fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxyConfig")
+            .field("endpoint", &self.redacted_label())
+            .field("has_auth", &self.auth.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProxyConfig {
@@ -124,6 +134,16 @@ impl ProxyConfig {
 pub fn validate_proxy_url(raw: &str) -> Fallible {
     let _ = ProxyConfig::parse(raw)?;
     Ok(())
+}
+
+/// Produce a log-safe representation of a proxy URL that never contains
+/// embedded username/password credentials.
+#[must_use]
+pub fn redact_proxy_url(raw: &str) -> String {
+    ProxyConfig::parse(raw).map_or_else(
+        |_| timbre_kernel::sanitize_single_line(raw),
+        |cfg| cfg.redacted_label(),
+    )
 }
 
 pub(crate) fn proxy_err(reason: impl Into<String>) -> Box<dyn timbre_kernel::Failure> {
@@ -308,5 +328,30 @@ mod tests {
         ] {
             assert!(ProxyConfig::parse(bad).is_err(), "must reject {bad}");
         }
+    }
+
+    #[test]
+    fn redact_proxy_url_and_debug_never_expose_credentials() {
+        assert_eq!(
+            redact_proxy_url("http://alice:TopSecret123@proxy.example:3128"),
+            "http://proxy.example:3128"
+        );
+        assert_eq!(
+            redact_proxy_url("socks5h://bob:Hunter2@127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        let fallback = redact_proxy_url("socks5://carol:HiddenPass@10.0.0.5:1080/bad");
+        assert!(
+            !fallback.contains("HiddenPass"),
+            "leaked password: {fallback}"
+        );
+        assert!(!fallback.contains("carol"), "leaked username: {fallback}");
+
+        let parsed = ProxyConfig::parse("http://alice:TopSecret123@proxy.example:3128")
+            .expect("valid http proxy");
+        let dbg = format!("{parsed:?}");
+        assert!(!dbg.contains("TopSecret123"), "Debug leaked secret: {dbg}");
+        assert!(!dbg.contains("alice"), "Debug leaked username: {dbg}");
+        assert!(dbg.contains("http://proxy.example:3128"), "{dbg}");
     }
 }

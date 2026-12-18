@@ -101,8 +101,13 @@ pub(crate) async fn search_within(
     let (limit, offset) = window;
     let client = core.supervisor.client(provider)?;
     let account = core.require_account_if_needed(ctx, user, provider).await?;
-    let mut resp = client
-        .search(provider, account, query, limit, offset, timeout)
+    let mut resp = core
+        .call_provider(
+            ctx,
+            provider,
+            "search",
+            client.search(provider, account, query, limit, offset, timeout),
+        )
         .await?;
     // The cursor advances by what the plugin returned, before filtering, so
     // plugins that ignore `kinds` still page without gaps.
@@ -138,8 +143,13 @@ pub(crate) async fn fetch(
     for (provider, batch) in grouped {
         let client = core.supervisor.client(&provider)?;
         let account = core.require_account_if_needed(ctx, user, &provider).await?;
-        let mut items = client
-            .fetch(&provider, account, &batch, BROWSE_TIMEOUT)
+        let mut items = core
+            .call_provider(
+                ctx,
+                &provider,
+                "fetch",
+                client.fetch(&provider, account, &batch, BROWSE_TIMEOUT),
+            )
             .await?;
         admit(core, ctx, user, &provider, &mut items);
         // Persist `providers_remote_art` before returning so `entities` commits
@@ -177,8 +187,13 @@ pub(crate) async fn collections(
     }
     let client = core.supervisor.client(provider)?;
     let account = core.require_account_if_needed(ctx, user, provider).await?;
-    let mut resp = client
-        .collections(provider, account, kind, limit, offset, BROWSE_TIMEOUT)
+    let mut resp = core
+        .call_provider(
+            ctx,
+            provider,
+            "collections",
+            client.collections(provider, account, kind, limit, offset, BROWSE_TIMEOUT),
+        )
         .await?;
     admit(core, ctx, user, provider, &mut resp.items);
     let next = next_cursor(resp.has_more, offset, resp.items.len());
@@ -204,14 +219,19 @@ pub(crate) async fn collection_items(
     };
     let client = core.supervisor.client(&provider)?;
     let account = core.require_account_if_needed(ctx, user, &provider).await?;
-    let mut resp = client
-        .collection_items(
+    let mut resp = core
+        .call_provider(
+            ctx,
             &provider,
-            account,
-            &collection,
-            limit,
-            offset,
-            BROWSE_TIMEOUT,
+            "collection_items",
+            client.collection_items(
+                &provider,
+                account,
+                &collection,
+                limit,
+                offset,
+                BROWSE_TIMEOUT,
+            ),
         )
         .await?;
     admit(core, ctx, user, &provider, &mut resp.items);
