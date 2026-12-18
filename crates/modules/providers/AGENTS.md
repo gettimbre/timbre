@@ -45,7 +45,8 @@ recording:
 2. The library: an equal normalized ISRC, else a strict title, primary
    artist and duration match among the first 10 `Catalog::search` hits.
 3. Ready providers other than the source that search and stream (`bytes`
-   or `timed`), skipping account-only ones the user has not linked, all at
+   or `timed`), skipping account-only ones the user has not linked and
+   skipping `bandcamp` unless explicitly named in `fallback_order`, all at
    once: one track search of 10 within 4 s each, then up to 3 best
    candidates are probed with `probe_head`; a candidate that is refused
    (for example as preview only) or needs client DRM is skipped. The first
@@ -57,8 +58,9 @@ edition notes (`remaster`, `explicit`, `radio edit`, ...), rejects variant
 words the source title lacks (`remix`, `karaoke`, `instrumental`, `sped`,
 `slowed`, `nightcore`, `cover`, `live`, `8d`, `acapella`, `tribute`,
 `lofi`), rejects previews and any candidate of 35 s or less for a source of
-60 s or more, and requires durations within `max(5 s, 8 %)`. An equal ISRC
-wins over metadata.
+60 s or more, rejects metadata-only candidates missing a duration when the
+source track has one, and requires durations within `max(5 s, 8 %)`. An
+equal ISRC wins over metadata.
 
 Answers are kept per `(user, track)`: a found fallback for 30 minutes, a
 miss for 60 seconds, concurrent resolutions share one search, and

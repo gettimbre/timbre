@@ -173,6 +173,35 @@ fn without_an_artist_a_duration_is_required() {
 }
 
 #[test]
+fn metadata_match_rejects_candidate_without_duration_when_source_is_timed() {
+    let timed = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    assert_eq!(
+        method(&timed, &candidate("Night Drive", "Echo Unit", None)),
+        None
+    );
+
+    let with_isrc = TrackFacts::new(
+        "Night Drive",
+        Some("Echo Unit"),
+        Some(200_000),
+        Some("USABC2600007"),
+    )
+    .expect("facts");
+    let isrcs = ["USABC2600007".to_owned()];
+    let isrc_cand = Candidate {
+        isrcs: &isrcs,
+        ..candidate("Night Drive", "Echo Unit", None)
+    };
+    assert_eq!(method(&with_isrc, &isrc_cand), Some(MatchMethod::Isrc));
+
+    let untimed = facts("Night Drive", Some("Echo Unit"), None);
+    assert_eq!(
+        method(&untimed, &candidate("Night Drive", "Echo Unit", None)),
+        Some(MatchMethod::Metadata)
+    );
+}
+
+#[test]
 fn nothing_to_match_on_yields_no_facts() {
     assert_eq!(
         TrackFacts::new("  ", Some("Echo Unit"), Some(1), None),

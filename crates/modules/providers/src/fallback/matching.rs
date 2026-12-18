@@ -215,6 +215,10 @@ pub(crate) fn assess(source: &TrackFacts, candidate: &Candidate<'_>) -> Option<V
             }
             200_u32.saturating_sub(u32::try_from(diff / 50).unwrap_or(u32::MAX))
         }
+        // When the source knows its length, a metadata-only candidate without a
+        // duration cannot be distinguished from an unrelated recording or an
+        // unflagged preview sharing the same title and artist.
+        (Some(_), None) => return None,
         // Without an artist the duration is the only thing that ties the
         // titles to one recording.
         _ if !artist_known => return None,

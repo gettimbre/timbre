@@ -3,7 +3,9 @@
 //!
 //! Default playback priority:
 //! `Local (FLAC/ALAC > lossy)` -> `Lossless providers (TIDAL / Qobuz)` ->
-//! `other connected providers (Yandex / Spotify / YTM / Bandcamp / SoundCloud)`.
+//! `other connected providers (Yandex / Spotify / YTM / SoundCloud)`.
+//! `bandcamp` is excluded from automatic fallback unless explicitly named in
+//! `[providers].fallback_order` (or `[providers].source_priority`).
 //! Explicit `[providers].fallback_order` orders reactive fallbacks, and
 //! `[providers].source_priority` overrides the proactive upgrade ladder.
 
@@ -18,6 +20,16 @@ use timbre_kernel::providers::ProviderHealth;
 const LOSSLESS_CODECS: &[&str] = &[
     "flac", "alac", "wav", "aiff", "aif", "pcm", "wv", "wavpack", "ape", "dsf", "dff", "dsd",
 ];
+
+/// Providers excluded from automatic fallback unless explicitly listed in the
+/// configured fallback or priority order.
+const OPT_IN_FALLBACK_PROVIDERS: &[&str] = &["bandcamp"];
+
+/// Whether `id` may participate in automatic fallback under `configured_order`.
+pub(crate) fn allowed_in_fallback(id: &ProviderId, configured_order: &[ProviderId]) -> bool {
+    !OPT_IN_FALLBACK_PROVIDERS.contains(&id.as_str())
+        || configured_order.iter().any(|entry| entry == id)
+}
 
 /// Whether a local track's codec or filename suffix is lossless.
 pub(crate) fn is_local_lossless(codec: Option<&str>, suffix: &str) -> bool {
@@ -53,8 +65,8 @@ pub(crate) fn default_provider_tier(id: &str) -> (u8, u8) {
         "yandex" => (1, 0),
         "spotify" => (2, 0),
         "ytm" => (2, 1),
-        "bandcamp" => (2, 2),
-        "soundcloud" => (2, 3),
+        "soundcloud" => (2, 2),
+        "bandcamp" => (3, 1),
         _ => (3, 0),
     }
 }
@@ -94,7 +106,8 @@ pub(crate) fn is_strictly_higher(
 }
 
 /// Ready providers other than `origin` that can search and stream for `user`,
-/// ordered by `order` then the default lossless-first ladder.
+/// ordered by `order` then the default lossless-first ladder. Opt-in providers
+/// such as `bandcamp` are excluded unless explicitly listed in `order`.
 pub(crate) fn eligible_providers(
     core: &ProvidersCore,
     user: &UserName,
@@ -108,6 +121,7 @@ pub(crate) fn eligible_providers(
         .filter(|slot| {
             let id = &slot.descriptor.id;
             origin != Some(id)
+                && allowed_in_fallback(id, order)
                 && slot.health == ProviderHealth::Ready
                 && core.breaker.allows_speculative(id)
                 && slot.descriptor.supports_search
@@ -144,7 +158,7 @@ pub(crate) fn higher_priority_providers(
 /// Any change in `[providers]` config, plugin enablement, or linked accounts
 /// produces a different hash, invalidating cached SQLite matches.
 pub(crate) fn config_fingerprint(core: &ProvidersCore, user: &UserName) -> String {
-    let mut material = String::from("v1|");
+    let mut material = String::from("v2|");
     if let Ok(settings) = core.settings() {
         let _ = write!(
             material,
@@ -249,6 +263,7 @@ mod tests {
     #[test]
     fn default_ladder_orders_lossless_before_other_providers() {
         let mut ids = [
+            pid("bandcamp"),
             pid("soundcloud"),
             pid("ytm"),
             pid("yandex"),
@@ -260,12 +275,45 @@ mod tests {
         let names: Vec<&str> = ids.iter().map(ProviderId::as_str).collect();
         assert_eq!(
             names,
-            ["tidal", "qobuz", "yandex", "spotify", "ytm", "soundcloud"]
+            [
+                "tidal",
+                "qobuz",
+                "yandex",
+                "spotify",
+                "ytm",
+                "soundcloud",
+                "bandcamp"
+            ]
         );
         assert!(is_strictly_higher(&pid("tidal"), &pid("ytm"), &[]));
         assert!(is_strictly_higher(&pid("qobuz"), &pid("yandex"), &[]));
+        assert!(is_strictly_higher(
+            &pid("soundcloud"),
+            &pid("bandcamp"),
+            &[]
+        ));
+        assert!(!is_strictly_higher(
+            &pid("bandcamp"),
+            &pid("soundcloud"),
+            &[]
+        ));
         assert!(!is_strictly_higher(&pid("ytm"), &pid("tidal"), &[]));
         assert!(!is_strictly_higher(&pid("qobuz"), &pid("tidal"), &[]));
+    }
+
+    #[test]
+    fn bandcamp_is_excluded_from_fallback_unless_explicitly_ordered() {
+        assert!(!allowed_in_fallback(&pid("bandcamp"), &[]));
+        assert!(!allowed_in_fallback(
+            &pid("bandcamp"),
+            &[pid("tidal"), pid("soundcloud")]
+        ));
+        assert!(allowed_in_fallback(
+            &pid("bandcamp"),
+            &[pid("tidal"), pid("bandcamp")]
+        ));
+        assert!(allowed_in_fallback(&pid("soundcloud"), &[]));
+        assert!(allowed_in_fallback(&pid("ytm"), &[]));
     }
 
     #[test]

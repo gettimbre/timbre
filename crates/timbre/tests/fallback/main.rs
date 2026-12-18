@@ -8,6 +8,7 @@
 )]
 
 mod auto_radio;
+mod bandcamp_fallback;
 mod harness;
 mod preview_flag;
 mod source_retry;
