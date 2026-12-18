@@ -1,27 +1,18 @@
 //! Catalog browsing, lyrics, genres, and search endpoints.
 
-use crate::support::{
-    ApiError, actor, async_scoped_response, blocking_response, cursor_for_offset, path_param,
-};
-use timbre_edge_api::convert::{
-    album_wire, artist_wire, genre_wire, lyrics_wire, page_wire, track_wire,
-};
+use crate::support::{ApiError, actor, blocking_response, cursor_for_offset, path_param};
+use timbre_edge_api::convert::{album_wire, artist_wire, genre_wire, page_wire, track_wire};
 use timbre_edge_api::envelope::json_ok;
 use timbre_edge_api::model::PageWire;
-use timbre_edge_api::model_catalog::{
-    AlbumDetailWire, ArtistDetailWire, LyricsListWire, SearchWire,
-};
+use timbre_edge_api::model_catalog::{AlbumDetailWire, ArtistDetailWire, SearchWire};
 use timbre_edge_api::params;
 use timbre_kernel::activity::{Activity, AlbumActivityList};
 use timbre_kernel::catalog::{AlbumOrder, Catalog, SearchWindow, SearchWindows};
-use timbre_kernel::entity::{EntityKind, EntityRef};
 use timbre_kernel::http::{Request, Response};
-use timbre_kernel::providers::ProviderDiscovery;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
 
 const DEFAULT_BROWSE_LIMIT: usize = 50;
 const DEFAULT_SEARCH_LIMIT: usize = 20;
-const MAX_LYRICS_PAGES: usize = 16;
 
 /// `GET /api/v1/albums`.
 pub(crate) fn albums(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
@@ -267,56 +258,6 @@ pub(crate) fn track(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         let id = path_param(req, "id")?;
         let item = catalog.track(ctx, id)?;
         Ok(json_ok(&track_wire(item)))
-    })
-}
-
-/// `GET /api/v1/tracks/{id}/lyrics`; remote ids (`provider~native`) ask the provider.
-pub(crate) fn track_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    if path_param(&req, "id").is_ok_and(|id| id.contains('~')) {
-        return remote_lyrics(ctx, req);
-    }
-    blocking_response(ctx, req, |ctx, req| {
-        let catalog = ctx
-            .ports()
-            .get::<dyn Catalog>()
-            .ok_or_else(|| ApiError::unavailable("Catalog service is not available."))?;
-        let id = path_param(req, "id")?;
-        let mut lyrics = Vec::new();
-        let mut cursor = None;
-        for _ in 0..MAX_LYRICS_PAGES {
-            let page = catalog.lyrics(
-                ctx,
-                id,
-                PageRequest {
-                    limit: MAX_PAGE_LIMIT,
-                    cursor: cursor.as_ref(),
-                },
-            )?;
-            lyrics.extend(page.items.into_iter().map(lyrics_wire));
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
-            }
-        }
-        Ok(json_ok(&LyricsListWire { lyrics }))
-    })
-}
-
-fn remote_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    async_scoped_response(ctx, req, false, |ctx, req| async move {
-        let user = actor(&ctx)?;
-        let track = EntityRef::parse_wire(EntityKind::Track, path_param(&req, "id")?)
-            .ok()
-            .filter(|r| !r.is_local())
-            .ok_or_else(|| ApiError::invalid_param("Invalid track identifier."))?;
-        let discovery = ctx
-            .ports()
-            .get::<dyn ProviderDiscovery>()
-            .ok_or_else(|| ApiError::unavailable("External providers service is not available."))?;
-        let lyrics = discovery.lyrics(&ctx, &user, track).await?;
-        Ok(json_ok(&LyricsListWire {
-            lyrics: lyrics.into_iter().map(lyrics_wire).collect(),
-        }))
     })
 }
 

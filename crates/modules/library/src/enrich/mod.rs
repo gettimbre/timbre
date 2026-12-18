@@ -5,7 +5,7 @@
 
 pub(crate) mod backfill;
 pub(crate) mod disk;
-mod flight;
+pub(crate) mod flight;
 mod port;
 pub(crate) mod store;
 pub(crate) mod targets;

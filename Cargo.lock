@@ -2234,6 +2234,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "timbre-edge-lyrics"
+version = "0.1.7"
+dependencies = [
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "timbre-edge-fetch",
+ "timbre-edge-text",
+ "timbre-kernel",
+ "tokio",
+]
+
+[[package]]
 name = "timbre-edge-plugin"
 version = "0.1.7"
 dependencies = [
@@ -2369,6 +2382,7 @@ dependencies = [
  "timbre-edge-coverart",
  "timbre-edge-fswatch",
  "timbre-edge-image",
+ "timbre-edge-lyrics",
  "timbre-edge-sqlite",
  "timbre-edge-tags",
  "timbre-edge-text",

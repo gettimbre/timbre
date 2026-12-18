@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/modules/updates", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/coverart", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/release", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/modules/updates", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/coverart", "crates/edge/lyrics", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/release", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
 # `fuzz/` and `plugin-sdk/` are separate workspaces (own `[workspace]` and
 # lockfile): nightly/clang live in `fuzz/`, and the small FFI shim for child
 # plugins (`dup2`, Job Objects, `PR_SET_PDEATHSIG`) lives in `plugin-sdk/` so
@@ -63,6 +63,7 @@ timbre-edge-fetch = { path = "crates/edge/fetch" }
 timbre-edge-fswatch = { path = "crates/edge/fswatch" }
 timbre-edge-http = { path = "crates/edge/http" }
 timbre-edge-image = { path = "crates/edge/image" }
+timbre-edge-lyrics = { path = "crates/edge/lyrics" }
 timbre-edge-plugin = { path = "crates/edge/plugin" }
 timbre-edge-release = { path = "crates/edge/release" }
 timbre-edge-runtime = { path = "crates/edge/runtime" }

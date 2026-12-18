@@ -107,7 +107,7 @@ impl FullStack {
         fs::write(
             &cfg,
             format!(
-                "[server]\ndata_dir = '{}'\n[library]\nroots = ['{}']\nscan_on_start = false\nwatch = false\n{extra}",
+                "[server]\ndata_dir = '{}'\n[library]\nroots = ['{}']\nscan_on_start = false\nwatch = false\nenrich_lyrics = false\n{extra}",
                 data.display(),
                 music.display()
             ),

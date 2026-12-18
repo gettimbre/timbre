@@ -4,6 +4,8 @@
 )]
 
 pub(crate) mod enrich;
+pub(crate) mod lyrics_http;
+pub(crate) mod lyrics_providers;
 
 use std::cell::RefCell;
 use std::fmt::Write;

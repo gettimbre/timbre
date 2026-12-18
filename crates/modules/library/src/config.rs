@@ -9,6 +9,9 @@ use timbre_kernel::{Ctx, Fallible};
 /// Set to `1` (or `true`, `yes`) to disable outbound cover art enrichment
 /// regardless of `[library].enrich_cover_art`.
 const NO_ENRICH_ENV: &str = "TIMBRE_NO_ARTWORK_ENRICH";
+/// Set to `1` (or `true`, `yes`) to disable outbound lyrics enrichment
+/// regardless of `[library].enrich_lyrics`.
+const NO_LYRICS_ENRICH_ENV: &str = "TIMBRE_NO_LYRICS_ENRICH";
 /// Default negative-cache TTL for missing cover art lookups (7 days).
 const DEFAULT_NEGATIVE_TTL_SECS: u64 = 7 * 24 * 3600;
 /// Default cap on `<data_dir>/enriched_art` original storage (1024 MiB).
@@ -19,6 +22,12 @@ const DEFAULT_ENRICH_CACHE_MB: u64 = 1024;
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct CoverArtOverride(pub timbre_edge_coverart::ResolverConfig);
+
+/// Test-only kernel resource overriding the [`timbre_edge_lyrics::ResolverConfig`]
+/// used by library synced lyrics enrichment (for loopback mock tests).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct LyricsResolverOverride(pub timbre_edge_lyrics::ResolverConfig);
 
 #[derive(serde::Deserialize)]
 #[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
@@ -44,6 +53,12 @@ pub(crate) struct Settings {
     pub(crate) enrich_negative_ttl_secs: u64,
     /// Disk budget in MiB for `<data_dir>/enriched_art/` verified originals.
     pub(crate) enrich_max_cache_mb: u64,
+    /// Enable synced-first lyrics enrichment from providers, LRCLIB, and `NetEase`.
+    pub(crate) enrich_lyrics: bool,
+    /// Enable `NetEase` Cloud Music fallback for synced lyrics enrichment.
+    pub(crate) enrich_lyrics_netease: bool,
+    /// Negative-cache TTL in seconds for unresolved lyrics lookups (default: 7 days).
+    pub(crate) enrich_lyrics_negative_ttl_secs: u64,
 }
 
 impl Default for Settings {
@@ -61,6 +76,9 @@ impl Default for Settings {
             enrich_cover_art: true,
             enrich_negative_ttl_secs: DEFAULT_NEGATIVE_TTL_SECS,
             enrich_max_cache_mb: DEFAULT_ENRICH_CACHE_MB,
+            enrich_lyrics: true,
+            enrich_lyrics_netease: true,
+            enrich_lyrics_negative_ttl_secs: DEFAULT_NEGATIVE_TTL_SECS,
         }
     }
 }
@@ -68,6 +86,10 @@ impl Default for Settings {
 impl Settings {
     pub(crate) fn enrich_enabled(&self) -> bool {
         self.enrich_cover_art && !env_disables(std::env::var(NO_ENRICH_ENV).ok().as_deref())
+    }
+
+    pub(crate) fn lyrics_enrich_enabled(&self) -> bool {
+        self.enrich_lyrics && !env_disables(std::env::var(NO_LYRICS_ENRICH_ENV).ok().as_deref())
     }
 
     pub(crate) fn load(ctx: &Ctx) -> Fallible<Self> {

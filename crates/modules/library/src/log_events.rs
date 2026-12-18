@@ -37,3 +37,9 @@ pub const ART_ENRICH_FAILED: LogEvent = LogEvent::new("library.art_enrich_failed
 pub const ART_BACKFILL_STARTED: LogEvent = LogEvent::new("library.art_backfill_started");
 /// `timbre backfill-artwork` completed with summary counters.
 pub const ART_BACKFILL_FINISHED: LogEvent = LogEvent::new("library.art_backfill_finished");
+/// Lyrics were enriched from a provider, LRCLIB, or `NetEase` and cached.
+pub const LYRICS_ENRICHED: LogEvent = LogEvent::new("library.lyrics_enriched");
+/// Lyrics enrichment found no match across enabled sources.
+pub const LYRICS_ENRICH_MISSED: LogEvent = LogEvent::new("library.lyrics_enrich_missed");
+/// Lyrics enrichment encountered an unexpected storage or runtime error.
+pub const LYRICS_ENRICH_FAILED: LogEvent = LogEvent::new("library.lyrics_enrich_failed");

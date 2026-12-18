@@ -14,6 +14,7 @@ pub mod failures;
 mod folders;
 mod links;
 pub mod log_events;
+mod lyrics;
 mod playlists;
 mod profile;
 mod providers;
@@ -123,7 +124,7 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     (
         Method::Get,
         "/api/v1/tracks/{id}/lyrics",
-        browse::track_lyrics,
+        lyrics::track_lyrics,
     ),
     (Method::Get, "/api/v1/genres", browse::genres),
     (Method::Get, "/api/v1/search", browse::search),

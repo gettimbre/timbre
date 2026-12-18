@@ -9,6 +9,7 @@ use timbre_edge_subsonic::params;
 use timbre_kernel::catalog::{Catalog, SearchWindow, SearchWindows};
 use timbre_kernel::entity::{EntityKind, EntityRef};
 use timbre_kernel::http::{Request, Response};
+use timbre_kernel::lyrics::LyricsEnricher;
 use timbre_kernel::providers::ProviderDiscovery;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest, block_on};
 
@@ -65,15 +66,22 @@ pub(crate) fn get_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>
                 value: String::new(),
             }));
         };
-        let page = catalog.lyrics(
-            ctx,
-            &track.id,
-            PageRequest {
-                limit: 16,
-                cursor: None,
-            },
-        )?;
-        let value = page.items.first().map_or_default(|l| {
+        let items = if let Some(enricher) = ctx.ports().get::<dyn LyricsEnricher>() {
+            let user = actor(ctx);
+            block_on(enricher.resolve_local(ctx, user.as_ref(), &track.id))?
+        } else {
+            catalog
+                .lyrics(
+                    ctx,
+                    &track.id,
+                    PageRequest {
+                        limit: 16,
+                        cursor: None,
+                    },
+                )?
+                .items
+        };
+        let value = items.first().map_or_default(|l| {
             l.lines
                 .iter()
                 .map(|line| line.text.as_ref())
@@ -102,22 +110,30 @@ pub(crate) fn get_lyrics_by_song_id(ctx: Ctx, req: Request) -> BoxFuture<Fallibl
             .ok_or_else(SubsonicError::unavailable)?;
         let track = catalog.track(ctx, id)?;
         let mut structured = Vec::new();
-        let mut cursor = None;
-        for _ in 0..10 {
-            let page = catalog.lyrics(
-                ctx,
-                &track.id,
-                PageRequest {
-                    limit: MAX_PAGE_LIMIT,
-                    cursor: cursor.as_ref(),
-                },
-            )?;
-            for lyrics in &page.items {
+        if let Some(enricher) = ctx.ports().get::<dyn LyricsEnricher>() {
+            let user = actor(ctx);
+            let found = block_on(enricher.resolve_local(ctx, user.as_ref(), &track.id))?;
+            for lyrics in &found {
                 structured.push(lyrics_to_structured(&track, lyrics));
             }
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
+        } else {
+            let mut cursor = None;
+            for _ in 0..10 {
+                let page = catalog.lyrics(
+                    ctx,
+                    &track.id,
+                    PageRequest {
+                        limit: MAX_PAGE_LIMIT,
+                        cursor: cursor.as_ref(),
+                    },
+                )?;
+                for lyrics in &page.items {
+                    structured.push(lyrics_to_structured(&track, lyrics));
+                }
+                cursor = page.next;
+                if cursor.is_none() {
+                    break;
+                }
             }
         }
         Ok(Payload::LyricsList(LyricsListWire {
@@ -130,11 +146,15 @@ fn remote_lyrics(ctx: &Ctx, id: &str) -> Result<Payload, SubsonicError> {
     let user = actor(ctx).ok_or_else(SubsonicError::forbidden)?;
     let track =
         EntityRef::parse_wire(EntityKind::Track, id).map_err(|_| SubsonicError::not_found())?;
-    let discovery = ctx
-        .ports()
-        .get::<dyn ProviderDiscovery>()
-        .ok_or_else(SubsonicError::unavailable)?;
-    let found = block_on(discovery.lyrics(ctx, &user, track))?;
+    let found = if let Some(enricher) = ctx.ports().get::<dyn LyricsEnricher>() {
+        block_on(enricher.resolve_remote(ctx, &user, track))?
+    } else {
+        let discovery = ctx
+            .ports()
+            .get::<dyn ProviderDiscovery>()
+            .ok_or_else(SubsonicError::unavailable)?;
+        block_on(discovery.lyrics(ctx, &user, track))?
+    };
     let snapshot = remote::snapshot(ctx, &user, id).unwrap_or_default();
     let artist = snapshot
         .artists

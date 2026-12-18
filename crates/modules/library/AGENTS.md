@@ -61,11 +61,12 @@ LRC lines preserve any non-empty leading untagged text before the first inline
 
 ## Ports
 
-Provides kernel `Catalog`, `Artwork`, `ArtworkEnricher` and `LibraryTree`. The
-binary supplies the loaded config and the shared lazy database as runtime
-resources. The library uses edge crates for native audio tags, SQLite, image
-processing, filesystem watching, cover art enrichment (`timbre-edge-coverart`),
-and text normalization.
+Provides kernel `Catalog`, `Artwork`, `ArtworkEnricher`, `LyricsEnricher` and
+`LibraryTree`. The binary supplies the loaded config and the shared lazy
+database as runtime resources. The library uses edge crates for native audio
+tags, SQLite, image processing, filesystem watching, cover art enrichment
+(`timbre-edge-coverart`), lyrics enrichment (`timbre-edge-lyrics`), and text
+normalization.
 
 Missing cover art is resolved in priority order: embedded tag pictures and
 folder sidecars first, then linked remote provider artwork (via `Entities` and
@@ -74,6 +75,14 @@ MusicBrainz / Cover Art Archive) with persistent disk storage under
 `<data_dir>/enriched_art/` and a SQLite lookup/negative cache (migration `4`).
 `timbre backfill-artwork [--limit N] [--retry-missing] [--dry-run]` enriches
 the existing library in batch.
+
+Synced-first lyrics enrichment (`LyricsEnricher`) resolves lyrics in priority
+order: local embedded tags (`SYLT`/`USLT`) and `.lrc` sidecars first (returning
+immediately when synced, upgrading plain when possible), origin provider
+(`ProviderDiscovery::lyrics`), ready non-open-circuit lyrics providers
+(`apple` -> `yandex` -> `tidal` -> `ytm`), LRCLIB, and optional `NetEase` Cloud
+Music, backed by `library_enriched_lyrics` (migration `5`), transient-safe
+negative caching, and single-flight deduplication.
 
 ## Jobs
 

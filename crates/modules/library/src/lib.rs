@@ -17,6 +17,7 @@ mod jobs;
 mod keys;
 pub mod log_events;
 mod lrc;
+mod lyrics_enrich;
 mod media;
 mod scan;
 mod search;
@@ -38,12 +39,13 @@ pub mod fuzzing {
     }
 }
 
-pub use config::CoverArtOverride;
+pub use config::{CoverArtOverride, LyricsResolverOverride};
 
 use std::sync::{Arc, Mutex, OnceLock};
 use timbre_kernel::artwork::{Artwork, ArtworkEnricher};
 use timbre_kernel::catalog::{Catalog, ScanStatus};
 use timbre_kernel::library_tree::LibraryTree;
+use timbre_kernel::lyrics::LyricsEnricher;
 use timbre_kernel::{Ctx, Fallible, Permission, Port, Registry};
 
 const SCAN_PERMISSION: Permission = Permission::new("library.scan");
@@ -54,6 +56,7 @@ struct Library {
     scan: Mutex<ScanStatus>,
     art: art::ArtCache,
     enrich: enrich::Enricher,
+    lyrics_enrich: lyrics_enrich::LyricsEnricherState,
     settings: OnceLock<Arc<config::Settings>>,
 }
 
@@ -143,15 +146,18 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     let library = Arc::new(Library::default());
     let enricher = Arc::new(enrich::LibraryEnricher(Arc::clone(&library)));
+    let lyrics_enricher = Arc::new(lyrics_enrich::LibraryLyricsEnricher(Arc::clone(&library)));
     registry.provide::<dyn Catalog>(library.clone())?;
     registry.provide::<dyn Artwork>(library.clone())?;
     registry.provide::<dyn ArtworkEnricher>(enricher)?;
+    registry.provide::<dyn LyricsEnricher>(lyrics_enricher)?;
     registry.provide::<dyn LibraryTree>(library.clone())?;
     registry.provide::<dyn LibraryState>(library)?;
     registry.migration("library", 1, include_str!("schema.sql"))?;
     registry.migration("library", 2, include_str!("sync.sql"))?;
     registry.migration("library", 3, include_str!("keys.sql"))?;
     registry.migration("library", 4, include_str!("enriched_art.sql"))?;
+    registry.migration("library", 5, include_str!("enriched_lyrics.sql"))?;
     registry.permission(SCAN_PERMISSION, "Run a library scan")?;
     registry.permission(READ_PERMISSION, "Read and stream the local music library")?;
     registry.job(log_events::SCAN_RUN, jobs::scan)?;
