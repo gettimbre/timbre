@@ -224,6 +224,9 @@ pub struct StationRequestWire {
     /// Seed kind (`track` by default).
     #[serde(default)]
     pub seed_kind: Option<String>,
+    /// Station id from a mix feed entry, for `start` without `seed`.
+    #[serde(default)]
+    pub station: Option<String>,
     /// Session from an earlier call.
     #[serde(default)]
     pub session: Option<String>,

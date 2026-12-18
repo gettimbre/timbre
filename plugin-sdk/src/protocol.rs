@@ -81,6 +81,8 @@ pub enum Capability {
     LibraryWrite,
     /// `collections` honours the `collection_kind` parameter.
     TypedCollections,
+    /// Personal stations and generated playlists (`mixes` op).
+    Mixes,
 }
 
 /// Plugin handshake payload encoded in the plugin's `TPV1` `Hello` frame.

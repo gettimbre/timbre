@@ -17,11 +17,13 @@ use std::time::Duration;
 mod discovery;
 mod fallback;
 mod health;
+mod mixes;
 mod setup;
 mod unified_search;
 pub use discovery::*;
 pub use fallback::*;
 pub use health::*;
+pub use mixes::*;
 pub use setup::*;
 pub use unified_search::*;
 

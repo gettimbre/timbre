@@ -15,9 +15,10 @@ use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
 use timbre_kernel::providers::{
     AlbumPage, ArtistPage, ClientDrmSession, CollectionKind, FormatPref, LibraryWrite,
-    LinkCompletion, LinkStart, Opened, ProviderAuthKind, ProviderCapability, ProviderDescriptor,
-    ProviderDiscovery, ProviderHealth, ProviderHealthState, ProviderItem, ProviderSearchPage,
-    ProviderStatus, Providers, SearchQuery, StationBatch, StationRequest, StreamHead,
+    LinkCompletion, LinkStart, Mix, MixSection, Opened, ProviderAuthKind, ProviderCapability,
+    ProviderDescriptor, ProviderDiscovery, ProviderHealth, ProviderHealthState, ProviderItem,
+    ProviderSearchPage, ProviderStatus, Providers, SearchQuery, StationBatch, StationRequest,
+    StreamHead,
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Port};
 
@@ -255,6 +256,12 @@ impl ProviderDiscovery for FakeLyricsProviders {
         _: &UserName,
         _: StationRequest,
     ) -> BoxFuture<Fallible<StationBatch>> {
+        unreachable!()
+    }
+    fn mixes(&self, _: &Ctx, _: &UserName, _: &ProviderId) -> BoxFuture<Fallible<Vec<Mix>>> {
+        unreachable!()
+    }
+    fn mix_feed(&self, _: &Ctx, _: &UserName) -> BoxFuture<Fallible<Vec<MixSection>>> {
         unreachable!()
     }
     fn write(&self, _: &Ctx, _: &UserName, _: &ProviderId, _: LibraryWrite) -> BoxFuture<Fallible> {

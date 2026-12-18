@@ -1,9 +1,10 @@
 //! Extended metadata and the optional discovery operations of `provider-fixture`:
-//! `lyrics`, `album`, `artist`, `related`, `station`, `library.write` and typed
+//! `lyrics`, `album`, `artist`, `related`, `station`, `mixes`, `library.write` and typed
 //! `collections`.
 
 use crate::catalog::{catalog_items, lookup_item, param_str, strip_prefix};
 use serde_json::{Value, json};
+use timbre_provider_sdk::mixes::{Mix, mixes_response, requested_station};
 use timbre_provider_sdk::{PluginError, ResponseOutcome};
 
 /// Extra metadata merged into catalog items so every extended key reaches the host.
@@ -146,10 +147,14 @@ pub(crate) fn related(params: &Value) -> Result<ResponseOutcome, PluginError> {
 pub(crate) fn station(params: &Value) -> Result<ResponseOutcome, PluginError> {
     match param_str(params, &["action"]).unwrap_or_default() {
         "start" => {
-            let seed = params.get("seed").map_or_else(
-                || Ok("wave".to_owned()),
-                |_| target_native(params, Some("seed")),
-            )?;
+            let seed = match requested_station(params) {
+                Some("focus") => "focus".to_owned(),
+                Some(other) => {
+                    return Err(PluginError::not_found(format!("unknown station {other}")));
+                }
+                None if params.get("seed").is_some() => target_native(params, Some("seed"))?,
+                None => "wave".to_owned(),
+            };
             Ok(ResponseOutcome::json(json!({
                 "session": format!("st-{seed}"),
                 "items": catalog_items(&["t1", "t2"]),
@@ -171,6 +176,16 @@ pub(crate) fn station(params: &Value) -> Result<ResponseOutcome, PluginError> {
             "unknown station action {other}"
         ))),
     }
+}
+
+pub(crate) fn mixes() -> ResponseOutcome {
+    let station = json!({
+        "native": "focus", "kind": "playlist", "title": "Fixture Focus",
+        "description": "Endless fixture station", "art_key": "cover_focus", "scope": "public"
+    });
+    let mut feed = vec![Mix::Station(station)];
+    feed.extend(lookup_item("pl1").map(Mix::Playlist));
+    ResponseOutcome::json(mixes_response(&feed))
 }
 
 pub(crate) fn library_write(params: &Value) -> Result<ResponseOutcome, PluginError> {

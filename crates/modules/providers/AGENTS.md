@@ -14,7 +14,7 @@ account-scoped items) in a 512 MiB disk LRU.
 ## Ports
 
 - Provides: `Providers`, `RemoteArtwork`, `ProviderDiscovery` (lyrics, album,
-  artist, related, station and library writes, each gated by the plugin's
+  artist, related, station, mixes and library writes, each gated by the plugin's
   advertised capability), `ProviderSetup` (operator settings and on/off
   switches), `PlaybackFallback` (see below), `UnifiedSearch` (federated
   deduplicated search across library, favorites, and ready providers with
@@ -72,6 +72,14 @@ two different tracks were refused, `PlaybackFallback::skips_own` answers
 locate of that account that returns audio, a new link and removing the user
 clear the memory.
 
+## Mixes
+
+`ProviderDiscovery::mixes` lists one provider's personal stations and
+generated playlists, `mix_feed` one section per provider, asked at once with
+8 s each. A station entry starts with `StationRequest::station`, a playlist
+entry opens with `collection_items`. Station items get artwork but no
+snapshot, so a station id is never saved as a playlist.
+
 ## Setup
 
 A plugin declares `config_fields` and `auth_hints` in its `HELLO`. Operators
@@ -114,6 +122,9 @@ non-secret settings are shown to managers only.
   `scope`, `sources`, `items`, `degraded`, `elapsed_ms`).
 - `providers.unified_search_source_failed` (debug/warn): one per source that
   timed out or errored during unified federated search (`source`, `code`,
+  `elapsed_ms`).
+- `providers.mixes_source_failed` (warn): one provider timed out or failed
+  while the mix feed was collected (`provider`, `state`, `code`,
   `elapsed_ms`).
 - `providers.circuit_opened` (warn): per-provider circuit breaker opened after
   consecutive `auth_expired` (3), `ip_blocked` (3), or `transient` (5)

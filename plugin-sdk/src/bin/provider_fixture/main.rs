@@ -131,6 +131,7 @@ fn capabilities() -> Vec<Capability> {
             Capability::Station,
             Capability::LibraryWrite,
             Capability::TypedCollections,
+            Capability::Mixes,
         ]);
     }
     caps
@@ -348,6 +349,7 @@ impl ProviderHandler for FixtureProvider {
             "artist" => discovery::artist(&req.params),
             "related" => discovery::related(&req.params),
             "station" => discovery::station(&req.params),
+            "mixes" => Ok(discovery::mixes()),
             "library.write" => discovery::library_write(&req.params),
             "collection_items" => Self::handle_collection_items(&req.params),
             "locate" => locate_track(&req.params).map(ResponseOutcome::json),

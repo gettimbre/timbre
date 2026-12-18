@@ -1,8 +1,9 @@
 //! [`ProviderDiscovery`] port: lyrics, album and artist pages, related tracks,
-//! stations and library writes, each behind its plugin capability.
+//! stations, mixes and library writes, each behind its plugin capability.
 
 use crate::browse::{BROWSE_TIMEOUT, admit, next_cursor, parse_offset, require_capability};
 use crate::failures::ProvidersFailure;
+use crate::mixes;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::sync::Arc;
 use timbre_edge_plugin::{PluginAccount, PluginClient};
@@ -11,8 +12,8 @@ use timbre_kernel::entity::{EntityRef, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
 use timbre_kernel::providers::{
-    AlbumPage, ArtistPage, LibraryWrite, ProviderCapability, ProviderDiscovery, ProviderItem,
-    StationAction, StationBatch, StationRequest,
+    AlbumPage, ArtistPage, LibraryWrite, Mix, MixSection, ProviderCapability, ProviderDiscovery,
+    ProviderItem, StationAction, StationBatch, StationRequest,
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible};
 
@@ -24,7 +25,7 @@ fn provider_of(target: &EntityRef) -> Fallible<ProviderId> {
 
 /// Capability check, plugin client and the user's account (or `None` when the
 /// provider allows anonymous use), in that order.
-async fn open(
+pub(crate) async fn open(
     core: &Arc<ProvidersCore>,
     ctx: &Ctx,
     user: &UserName,
@@ -40,11 +41,17 @@ async fn open(
 
 fn check_station(request: &StationRequest) -> Fallible {
     let same_provider = |r: &EntityRef| r.source.provider() == Some(&request.provider);
-    if request.seed.as_ref().is_some_and(|r| !same_provider(r))
-        || request.track.as_ref().is_some_and(|r| !same_provider(r))
-    {
+    let refs = [&request.seed, &request.station, &request.track];
+    if refs.into_iter().flatten().any(|r| !same_provider(r)) {
         return Err(ProvidersFailure::BadRequest(
             "Station references must belong to its provider.",
+        )
+        .boxed());
+    }
+    let by_seed_or_next = request.seed.is_some() || request.action != StationAction::Start;
+    if request.station.is_some() && by_seed_or_next {
+        return Err(ProvidersFailure::BadRequest(
+            "`station` is only for `start` and excludes `seed`.",
         )
         .boxed());
     }
@@ -242,6 +249,23 @@ impl ProviderDiscovery for ProvidersService {
             admit(&core, &ctx, &user, &request.provider, &mut batch.items);
             Ok(batch)
         })
+    }
+
+    fn mixes(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        provider: &ProviderId,
+    ) -> BoxFuture<Fallible<Vec<Mix>>> {
+        let core = Arc::clone(&self.core);
+        let (ctx, user, provider) = (ctx.clone(), user.clone(), provider.clone());
+        Box::pin(async move { mixes::list(&core, &ctx, &user, &provider, BROWSE_TIMEOUT).await })
+    }
+
+    fn mix_feed(&self, ctx: &Ctx, user: &UserName) -> BoxFuture<Fallible<Vec<MixSection>>> {
+        let core = Arc::clone(&self.core);
+        let (ctx, user) = (ctx.clone(), user.clone());
+        Box::pin(async move { Ok(mixes::feed(&core, &ctx, &user).await) })
     }
 
     fn write(

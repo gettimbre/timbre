@@ -43,6 +43,14 @@ as `/link` and `/link/complete`; a device flow still waiting answers `409`
 `error.retry_after_secs` and `Retry-After` (the plugin's
 `poll_interval_secs`, plus five seconds for a slow down).
 
+## Mix routes
+
+- `GET /api/v1/mixes`: one section per provider with `state` and `mixes`; a
+  failing provider never fails the request.
+- `GET /api/v1/providers/{provider}/mixes`: one provider's entries.
+- `POST /api/v1/providers/{provider}/station` starts an entry with
+  `mix: "station"` by its id in `station`, which excludes `seed`.
+
 ## Entity source routes
 
 - `PUT /api/v1/entities/{id}/links/{track}`: pin local track `track` onto the

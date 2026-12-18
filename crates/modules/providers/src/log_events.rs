@@ -56,6 +56,8 @@ pub const UNIFIED_SEARCH: LogEvent = LogEvent::new("providers.unified_search");
 /// One source timed out or failed during unified federated search.
 pub const UNIFIED_SEARCH_SOURCE_FAILED: LogEvent =
     LogEvent::new("providers.unified_search_source_failed");
+/// One provider timed out or failed while the mix feed was collected.
+pub const MIXES_SOURCE_FAILED: LogEvent = LogEvent::new("providers.mixes_source_failed");
 /// Per-provider circuit breaker opened after consecutive errors or a failed probe.
 pub const CIRCUIT_OPENED: LogEvent = LogEvent::new("providers.circuit_opened");
 /// Per-provider circuit breaker admitted a single half-open recovery probe.

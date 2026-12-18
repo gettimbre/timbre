@@ -1,5 +1,5 @@
 //! Provider discovery endpoints: album and artist pages, related tracks,
-//! stations, likes and playlist edits on the provider account.
+//! stations, mixes, likes and playlist edits on the provider account.
 
 use crate::support::{ApiError, actor, async_scoped_response, cursor_for_offset, path_param};
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use timbre_edge_api::model::PageWire;
 use timbre_edge_api::model_meta::{
     PlaylistTracksWire, StationRequestWire, album_page_wire, artist_page_wire, station_batch_wire,
 };
+use timbre_edge_api::model_mixes::{mix_feed_wire, mixes_wire};
 use timbre_edge_api::model_providers::provider_item_wire;
 use timbre_edge_api::params;
 use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
@@ -139,6 +140,11 @@ fn station_request(
         .as_deref()
         .map(|raw| remote_ref(&provider, raw, seed_kind))
         .transpose()?;
+    let station = body
+        .station
+        .as_deref()
+        .map(|raw| remote_ref(&provider, raw, EntityKind::Playlist))
+        .transpose()?;
     let track = body
         .track
         .as_deref()
@@ -148,6 +154,7 @@ fn station_request(
         provider,
         action,
         seed,
+        station,
         session: body.session.filter(|s| !s.is_empty()),
         event,
         track,
@@ -164,6 +171,25 @@ pub(crate) fn station(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         let request = station_request(provider, body)?;
         let batch = discovery(&ctx)?.station(&ctx, &user, request).await?;
         Ok(json_ok(&station_batch_wire(batch)))
+    })
+}
+
+/// `GET /api/v1/providers/{provider}/mixes`.
+pub(crate) fn mixes(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
+    async_scoped_response(ctx, req, false, |ctx, req| async move {
+        let user = actor(&ctx)?;
+        let provider = provider_param(&req)?;
+        let list = discovery(&ctx)?.mixes(&ctx, &user, &provider).await?;
+        Ok(json_ok(&mixes_wire(list)))
+    })
+}
+
+/// `GET /api/v1/mixes`.
+pub(crate) fn mix_feed(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
+    async_scoped_response(ctx, req, false, |ctx, _req| async move {
+        let user = actor(&ctx)?;
+        let sections = discovery(&ctx)?.mix_feed(&ctx, &user).await?;
+        Ok(json_ok(&mix_feed_wire(sections)))
     })
 }
 
@@ -225,4 +251,36 @@ pub(crate) fn playlist_add(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respons
 /// `DELETE /api/v1/providers/{provider}/playlists/{id}/tracks`.
 pub(crate) fn playlist_remove(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     playlist_tracks(ctx, req, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(station: &str) -> Result<StationRequest, ApiError> {
+        let body = StationRequestWire {
+            action: "start".to_owned(),
+            seed: None,
+            seed_kind: None,
+            station: Some(station.to_owned()),
+            session: None,
+            event: None,
+            track: None,
+            position_ms: None,
+        };
+        station_request(ProviderId::parse("alpha").expect("provider"), body)
+    }
+
+    #[test]
+    fn station_body_carries_a_feed_id_of_the_same_provider_only() {
+        let Ok(own) = start("alpha~st.focus") else {
+            panic!("own station refused");
+        };
+        assert_eq!(
+            own.station.map(|s| s.encode_wire()).as_deref(),
+            Some("alpha~st.focus")
+        );
+        assert!(own.seed.is_none());
+        assert!(start("beta~st.focus").is_err());
+    }
 }

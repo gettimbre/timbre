@@ -183,6 +183,8 @@ pub enum PluginCapability {
     LibraryWrite,
     /// `collections` filtered by `collection_kind`.
     TypedCollections,
+    /// Personal stations and generated playlists (`mixes`).
+    Mixes,
     /// A capability this host does not know; ignored so newer plugins still load.
     #[serde(other)]
     Unknown,
@@ -205,6 +207,7 @@ impl PluginCapability {
             Self::Station => ProviderCapability::Station,
             Self::LibraryWrite => ProviderCapability::LibraryWrite,
             Self::TypedCollections => ProviderCapability::TypedCollections,
+            Self::Mixes => ProviderCapability::Mixes,
             Self::Unknown => return None,
         })
     }

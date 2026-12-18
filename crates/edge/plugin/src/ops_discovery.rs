@@ -1,5 +1,5 @@
 //! Optional `timbre-provider-v1` operations: `lyrics`, `album`, `artist`,
-//! `related`, `station` and `library.write`.
+//! `related`, `station`, `mixes` and `library.write`.
 
 use crate::PluginCollectionPage;
 use crate::ops_parse::{WireCollectionPageResp, WireItem, malformed, parse_item};
@@ -11,14 +11,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use timbre_kernel::Fallible;
 use timbre_kernel::catalog::{LyricLine, Lyrics};
-use timbre_kernel::entity::{EntityRef, ProviderId};
+use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
 use timbre_kernel::providers::{
-    AlbumPage, ArtistPage, LibraryWrite, ProviderItem, StationBatch, StationRequest,
+    AlbumPage, ArtistPage, LibraryWrite, Mix, MixKind, ProviderItem, StationBatch, StationRequest,
 };
 
 const MAX_LYRIC_TRACKS: usize = 8;
 const MAX_LYRIC_LINES: usize = 4096;
 const MAX_SECTION_ITEMS: usize = 500;
+const MAX_MIXES: usize = 100;
 
 #[derive(Deserialize)]
 struct WireLyricsResp {
@@ -70,6 +71,17 @@ struct WireStationResp {
     items: Vec<WireItem>,
 }
 
+#[derive(Deserialize)]
+struct WireMixesResp {
+    mixes: Vec<WireMix>,
+}
+
+#[derive(Deserialize)]
+struct WireMix {
+    mix: String,
+    item: WireItem,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Fallible<T> {
     serde_json::from_value(value).map_err(|_| malformed())
 }
@@ -79,6 +91,19 @@ fn parse_all(provider: &ProviderId, raw: Vec<WireItem>) -> Fallible<Vec<Provider
         .take(MAX_SECTION_ITEMS)
         .map(|item| parse_item(provider, item))
         .collect()
+}
+
+/// `None` for a mix kind this host does not know, so a newer plugin keeps the
+/// rest of its feed.
+fn parse_mix(provider: &ProviderId, raw: WireMix) -> Fallible<Option<Mix>> {
+    let Some(kind) = MixKind::parse(&raw.mix) else {
+        return Ok(None);
+    };
+    let item = parse_item(provider, raw.item)?;
+    if item.entity_ref.kind != EntityKind::Playlist {
+        return Err(malformed());
+    }
+    Ok(Some(Mix { kind, item }))
 }
 
 fn ref_params(target: &EntityRef) -> Value {
@@ -233,6 +258,9 @@ impl PluginClient {
         if let Some(seed) = &request.seed {
             params.insert("seed".to_owned(), ref_params(seed));
         }
+        if let Some(station) = &request.station {
+            params.insert("station".to_owned(), ref_params(station));
+        }
         if let Some(session) = &request.session {
             params.insert("session".to_owned(), json!(session));
         }
@@ -256,6 +284,25 @@ impl PluginClient {
             session: wire.session,
             items: parse_all(&request.provider, wire.items)?,
         })
+    }
+
+    /// `mixes`: personal stations and generated playlists.
+    ///
+    /// # Errors
+    /// Returns the plugin failure or a malformed-payload violation.
+    pub async fn mixes(
+        &self,
+        provider: &ProviderId,
+        account: Option<PluginAccount>,
+        deadline: Duration,
+    ) -> Fallible<Vec<Mix>> {
+        let value = self.call("mixes", account, json!({}), deadline).await?;
+        let wire: WireMixesResp = decode(value)?;
+        wire.mixes
+            .into_iter()
+            .take(MAX_MIXES)
+            .filter_map(|raw| parse_mix(provider, raw).transpose())
+            .collect()
     }
 
     /// `library.write`: like/unlike or edit a playlist on the provider account.

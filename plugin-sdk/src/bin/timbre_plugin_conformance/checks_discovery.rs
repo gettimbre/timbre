@@ -1,5 +1,5 @@
 //! Extended item metadata shape and the optional discovery operations
-//! (`lyrics`, `album`, `artist`, `related`, `station`, typed `collections`).
+//! (`lyrics`, `album`, `artist`, `related`, `station`, `mixes`, typed `collections`).
 //! Library writes are never exercised: they would change a real account.
 
 use crate::args::{CheckResult, CliOptions};
@@ -200,6 +200,67 @@ fn check_station(session: &mut PluginSession, opts: &CliOptions) -> CheckResult 
     }
 }
 
+/// Read the feed, then open its first station and its first playlist the way
+/// a client does.
+fn check_mixes(session: &mut PluginSession, opts: &CliOptions) -> CheckResult {
+    const ID: &str = "ops.mixes";
+    let val = match call(session, opts, "mixes", &json!({})) {
+        Ok(v) => v,
+        Err(e) => return fail(ID, e),
+    };
+    let Some(mixes) = val.get("mixes").and_then(Value::as_array) else {
+        return fail(ID, "response missing `mixes` array");
+    };
+    let mut first_station = None;
+    let mut first_playlist = None;
+    for entry in mixes {
+        let item = entry.get("item").unwrap_or(&Value::Null);
+        let field = |key: &str| item.get(key).and_then(Value::as_str);
+        let Some(native) = field("native").filter(|n| is_native(n)) else {
+            return fail(ID, "each `item.native` must match [A-Za-z0-9._-]{1,128}");
+        };
+        if field("kind") != Some("playlist") || field("title").is_none_or(str::is_empty) {
+            return fail(ID, format!("`{native}` must be a titled `playlist` item"));
+        }
+        let first = match entry.get("mix").and_then(Value::as_str) {
+            Some("station") => &mut first_station,
+            Some("playlist") => &mut first_playlist,
+            _ => return fail(ID, format!("`{native}` has an unknown `mix` kind")),
+        };
+        first.get_or_insert_with(|| target(native, "playlist"));
+    }
+    if let Some(station) = first_station {
+        let params = json!({ "action": "start", "station": station });
+        match call(session, opts, "station", &params) {
+            Ok(v) if v.get("session").is_some_and(Value::is_string) => {}
+            Ok(_) => return fail(ID, "a listed station started without a `session`"),
+            Err(e) => return fail(ID, e),
+        }
+    }
+    if let Some(mut params) = first_playlist {
+        if let Some(map) = params.as_object_mut() {
+            let id = map.get("native").cloned().unwrap_or_default();
+            map.insert("collection".to_owned(), id);
+            map.insert("limit".to_owned(), json!(5));
+            map.insert("offset".to_owned(), json!(0));
+        }
+        match call(session, opts, "collection_items", &params) {
+            Ok(v) if v.get("items").is_some_and(Value::is_array) => {}
+            Ok(_) => return fail(ID, "a listed playlist has no `items` array"),
+            Err(e) => return fail(ID, e),
+        }
+    }
+    pass(ID, format!("{} mix(es) listed", mixes.len()))
+}
+
+fn is_native(raw: &str) -> bool {
+    (1..=128).contains(&raw.len())
+        && !matches!(raw, "." | "..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Run every discovery check the plugin's capabilities ask for.
 pub(crate) fn run(
     session: &mut PluginSession,
@@ -258,6 +319,11 @@ pub(crate) fn run(
         check_station(session, opts)
     } else {
         skip("ops.station", "capability not declared")
+    });
+    results.push(if has(Capability::Mixes) {
+        check_mixes(session, opts)
+    } else {
+        skip("ops.mixes", "capability not declared")
     });
     results.push(if has(Capability::TypedCollections) {
         let params = json!({ "collection_kind": "liked_tracks", "limit": 5, "offset": 0 });

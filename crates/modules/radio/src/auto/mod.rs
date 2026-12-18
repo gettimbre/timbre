@@ -255,6 +255,7 @@ impl AutoRadioInner {
                         provider: st.provider,
                         action: StationAction::Feedback,
                         seed: None,
+                        station: None,
                         session: Some(st.session),
                         event: Some(map_station_event(event)),
                         track: Some(eref),

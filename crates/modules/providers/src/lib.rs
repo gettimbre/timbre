@@ -14,6 +14,7 @@ mod fallback;
 mod flight;
 mod link_state;
 pub mod log_events;
+mod mixes;
 mod open;
 mod permits;
 mod service;
@@ -33,6 +34,8 @@ mod tests_discovery;
 mod tests_link_state;
 #[cfg(test)]
 mod tests_locators;
+#[cfg(test)]
+mod tests_mixes;
 #[cfg(test)]
 mod tests_setup;
 

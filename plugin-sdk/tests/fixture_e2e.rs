@@ -45,6 +45,7 @@ fn stdout_redirection_and_core_ops() {
             Capability::Station,
             Capability::LibraryWrite,
             Capability::TypedCollections,
+            Capability::Mixes,
         ]
     );
 

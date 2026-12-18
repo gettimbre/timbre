@@ -17,7 +17,7 @@ use timbre_kernel::providers::{
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{Ctx, Format, LogFilter, Logger, PageRequest, Registry, Resources, Runtime};
 
-fn with_fixture<F, Fut>(label: &str, plugin_toml: &str, body: F)
+pub(crate) fn with_fixture<F, Fut>(label: &str, plugin_toml: &str, body: F)
 where
     F: FnOnce(Ctx) -> Fut,
     Fut: Future<Output = ()>,
@@ -60,14 +60,14 @@ where
     .expect("tokio");
 }
 
-fn names() -> (UserName, ProviderId) {
+pub(crate) fn names() -> (UserName, ProviderId) {
     (
         UserName::parse_canonical("alice").expect("alice"),
         ProviderId::parse("fixture").expect("fixture"),
     )
 }
 
-fn track(native: &str) -> EntityRef {
+pub(crate) fn track(native: &str) -> EntityRef {
     EntityRef::remote(
         ProviderId::parse("fixture").expect("id"),
         EntityKind::Track,
@@ -156,6 +156,7 @@ fn account_optional_plugin_serves_metadata_and_discovery_without_a_link() {
                     provider: fixture.clone(),
                     action: StationAction::Start,
                     seed: Some(track("t1")),
+                    station: None,
                     session: None,
                     event: None,
                     track: None,

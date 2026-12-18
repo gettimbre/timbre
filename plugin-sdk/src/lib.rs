@@ -12,6 +12,7 @@ mod dispatch;
 pub mod frame;
 mod frame_io;
 pub mod lyrics;
+pub mod mixes;
 pub mod protocol;
 pub mod runtime;
 pub mod setup;

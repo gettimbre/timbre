@@ -313,6 +313,12 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
         providers_discovery::station,
     ),
     (
+        Method::Get,
+        "/api/v1/providers/{provider}/mixes",
+        providers_discovery::mixes,
+    ),
+    (Method::Get, "/api/v1/mixes", providers_discovery::mix_feed),
+    (
         Method::Put,
         "/api/v1/providers/{provider}/likes/{id}",
         providers_discovery::like_put,

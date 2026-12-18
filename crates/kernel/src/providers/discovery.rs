@@ -1,7 +1,7 @@
 //! Optional provider operations beyond search and streaming: lyrics, album and
 //! artist pages, related tracks, stations, typed collections and library writes.
 
-use super::{ProviderAuthKind, ProviderItem};
+use super::{Mix, MixSection, ProviderAuthKind, ProviderItem};
 use crate::catalog::Lyrics;
 use crate::entity::{Delivery, EntityKind, EntityRef, ProviderId};
 use crate::identity::UserName;
@@ -37,11 +37,13 @@ pub enum ProviderCapability {
     LibraryWrite,
     /// Collections filtered by [`CollectionKind`].
     TypedCollections,
+    /// Feed of personal stations and generated playlists ([`Mix`]).
+    Mixes,
 }
 
 impl ProviderCapability {
     /// Every capability in wire order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Search,
         Self::Fetch,
         Self::Collections,
@@ -55,6 +57,7 @@ impl ProviderCapability {
         Self::Station,
         Self::LibraryWrite,
         Self::TypedCollections,
+        Self::Mixes,
     ];
 
     /// Lowercase wire label.
@@ -73,6 +76,7 @@ impl ProviderCapability {
             Self::Station => "station",
             Self::LibraryWrite => "library_write",
             Self::TypedCollections => "typed_collections",
+            Self::Mixes => "mixes",
         }
     }
 
@@ -267,8 +271,11 @@ pub struct StationRequest {
     pub provider: ProviderId,
     /// What to do.
     pub action: StationAction,
-    /// Seed entity for [`StationAction::Start`]; `None` opens the personal wave.
+    /// Seed entity for [`StationAction::Start`]; without it and `station` the
+    /// provider opens the personal wave.
     pub seed: Option<EntityRef>,
+    /// [`MixKind::Station`](super::MixKind::Station) entry to start; excludes `seed`.
+    pub station: Option<EntityRef>,
     /// Session returned by an earlier call.
     pub session: Option<String>,
     /// Event for [`StationAction::Feedback`].
@@ -348,6 +355,19 @@ pub trait ProviderDiscovery: Port {
         user: &UserName,
         request: StationRequest,
     ) -> BoxFuture<Fallible<StationBatch>>;
+
+    /// Stations and generated playlists of one provider; empty when it has
+    /// none for this user.
+    fn mixes(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        provider: &ProviderId,
+    ) -> BoxFuture<Fallible<Vec<Mix>>>;
+
+    /// [`Self::mixes`] of every enabled provider that offers them, one section
+    /// each; a slow or failing provider only marks its own section.
+    fn mix_feed(&self, ctx: &Ctx, user: &UserName) -> BoxFuture<Fallible<Vec<MixSection>>>;
 
     /// Write a like or playlist edit to the user's provider account.
     fn write(
