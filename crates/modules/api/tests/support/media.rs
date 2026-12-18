@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::{Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
-use timbre_kernel::artwork::{Artwork, Image, ImageBody};
+use timbre_kernel::artwork::{Artwork, ArtworkEnricher, Image, ImageBody};
 use timbre_kernel::http::Chunks;
 use timbre_kernel::media::{
     Asset, AssetMeta, AssetValidator, ClientCapabilities, Media, Outcome, PlaybackDecision,
@@ -249,7 +249,7 @@ impl Artwork for MockArtwork {
     fn image(&self, _: &Ctx, art_id: &str, size: Option<u32>) -> Fallible<Image> {
         *self.last_size.lock().unwrap() = size;
         self.gate.pass();
-        if art_id == ART_HASH_ID {
+        if art_id == ART_HASH_ID || art_id == "tr-1-0123456789abcdef0123456789abcdef" {
             return Ok(Image {
                 body: ImageBody::Bytes(b"PNGDATA".to_vec()),
                 mime: "image/png".to_owned(),
@@ -289,5 +289,48 @@ impl Artwork for MockArtwork {
             });
         }
         Err(StubFailure::not_found())
+    }
+}
+
+pub(crate) struct MockEnricher {
+    pub(crate) resolved: Mutex<Vec<(String, Option<u32>)>>,
+    pub(crate) enqueued: Mutex<Vec<String>>,
+}
+
+impl MockEnricher {
+    pub(crate) fn new() -> Self {
+        Self {
+            resolved: Mutex::new(Vec::new()),
+            enqueued: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Port for MockEnricher {}
+
+impl ArtworkEnricher for MockEnricher {
+    fn resolve_on_demand(
+        &self,
+        _: &Ctx,
+        art_id: &str,
+        size: Option<u32>,
+    ) -> BoxFuture<Fallible<Option<Image>>> {
+        let id = art_id.to_owned();
+        self.resolved.lock().unwrap().push((id.clone(), size));
+        Box::pin(async move {
+            if id == "al-42" {
+                Ok(Some(Image {
+                    body: ImageBody::Bytes(b"ENRICHEDJPG".to_vec()),
+                    mime: "image/jpeg".to_owned(),
+                    etag: "fedcba9876543210fedcba9876543210".to_owned(),
+                }))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn enqueue_track(&self, _: &Ctx, track_id: &str) {
+        self.enqueued.lock().unwrap().push(track_id.to_owned());
     }
 }

@@ -191,4 +191,13 @@ pub trait Entities: Port {
         definitive_missing: bool,
         reason: Option<Unavailability>,
     ) -> Fallible;
+
+    /// Return the remote provider artwork id (`pa~<32-hex>`) of a stored
+    /// canonical entity linked to local catalog track `local_track_id`, if any.
+    ///
+    /// # Errors
+    /// Returns a storage failure.
+    fn linked_art_id(&self, _ctx: &Ctx, _local_track_id: &str) -> Fallible<Option<String>> {
+        Ok(None)
+    }
 }

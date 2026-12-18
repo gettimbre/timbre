@@ -10,7 +10,7 @@ use timbre_edge_subsonic::error;
 use timbre_edge_subsonic::format::{respond_error, respond_error_status};
 use timbre_edge_subsonic::ids::{self, EntityRef};
 use timbre_edge_subsonic::params;
-use timbre_kernel::artwork::{Artwork, ImageBody};
+use timbre_kernel::artwork::{Artwork, ArtworkEnricher, ImageBody};
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::folders::{Folders, Versioned};
 use timbre_kernel::http::{Body, Method, Request, Response};
@@ -73,6 +73,8 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
         };
 
         let work_ctx = ctx.clone();
+        let raw_for_blocking = raw_id.clone();
+        let inm_for_blocking = inm_headers.clone();
         let outcome = ctx
             .blocking(move || {
                 // Keep the permit attached to the blocking thread until decode finishes
@@ -82,13 +84,51 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
                     &work_ctx,
                     artwork.as_ref(),
                     user.as_ref(),
-                    &raw_id,
+                    &raw_for_blocking,
                     size,
                     is_head,
-                    &inm_headers,
+                    &inm_for_blocking,
                 )
             })
             .await?;
+
+        let outcome = match outcome {
+            Err(ArtErr::NotFound)
+                if matches!(
+                    ids::parse_entity(&raw_id),
+                    Some(EntityRef::Album(_) | EntityRef::Track(_))
+                ) =>
+            {
+                if let Some(enricher) = ctx.ports().get::<dyn ArtworkEnricher>() {
+                    match enricher.resolve_on_demand(&ctx, &raw_id, size).await {
+                        Ok(Some(image)) => {
+                            let etag = format!("\"{}\"", image.etag);
+                            if if_none_match_etag(&inm_headers, &image.etag) {
+                                Ok(ArtOutcome::NotModified {
+                                    etag,
+                                    cache: REVALIDATE_CACHE,
+                                })
+                            } else {
+                                read_image_body(image.body, is_head).map(|(len, bytes)| {
+                                    ArtOutcome::Found {
+                                        mime: image.mime,
+                                        etag,
+                                        cache: REVALIDATE_CACHE,
+                                        len,
+                                        bytes,
+                                    }
+                                })
+                            }
+                        }
+                        Ok(None) => Err(ArtErr::NotFound),
+                        Err(err) => Err(ArtErr::Failure(err)),
+                    }
+                } else {
+                    Err(ArtErr::NotFound)
+                }
+            }
+            other => other,
+        };
 
         Ok(render_art_outcome(&ctx, &req, is_head, outcome))
     })

@@ -19,6 +19,7 @@ required-features = ["fuzzing"]
 [dependencies]
 timbre-kernel.workspace = true
 timbre-edge-config.workspace = true
+timbre-edge-coverart.workspace = true
 timbre-edge-sqlite.workspace = true
 timbre-edge-tags.workspace = true
 timbre-edge-image.workspace = true

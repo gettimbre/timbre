@@ -2152,6 +2152,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "timbre-edge-coverart"
+version = "0.1.7"
+dependencies = [
+ "image",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "timbre-edge-fetch",
+ "timbre-edge-image",
+ "timbre-edge-text",
+ "timbre-kernel",
+ "tokio",
+]
+
+[[package]]
 name = "timbre-edge-crypto"
 version = "0.1.7"
 dependencies = [
@@ -2351,6 +2366,7 @@ name = "timbre-library"
 version = "0.1.7"
 dependencies = [
  "timbre-edge-config",
+ "timbre-edge-coverart",
  "timbre-edge-fswatch",
  "timbre-edge-image",
  "timbre-edge-sqlite",

@@ -6,7 +6,7 @@ use crate::support::{ApiError, acquire_art_permit, actor, from_failure, path_par
 use std::io::Read as _;
 use timbre_edge_api::params;
 use timbre_edge_byteserve::if_none_match_etag;
-use timbre_kernel::artwork::{Artwork, ImageBody};
+use timbre_kernel::artwork::{Artwork, ArtworkEnricher, Image, ImageBody};
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::entity::{ArtHash, ArtId};
 use timbre_kernel::http::{Body, Method, Request, Response};
@@ -67,6 +67,24 @@ pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         // `Artwork` so remote covers work even when `library` is removed.
         if let ArtId::Remote(hash) = parsed_art {
             let outcome = serve_remote_art(&ctx, &hash, size, is_head, &inm_headers).await;
+            drop(permit);
+            return Ok(render_art_outcome(&ctx, outcome, is_head));
+        }
+
+        // Unhashed local entity ids (`al-<id>` or `tr-<id>`) resolve existing
+        // cover art or enrich on demand via `ArtworkEnricher`.
+        if is_enrichable_entity_art_id(&raw_id)
+            && let Some(enricher) = ctx.ports().get::<dyn ArtworkEnricher>()
+        {
+            let outcome = serve_enriched_art(
+                &ctx,
+                enricher.as_ref(),
+                &raw_id,
+                size,
+                is_head,
+                &inm_headers,
+            )
+            .await;
             drop(permit);
             return Ok(render_art_outcome(&ctx, outcome, is_head));
         }
@@ -144,18 +162,38 @@ async fn serve_remote_art(
         .get::<dyn RemoteArtwork>()
         .ok_or_else(|| ApiError::unavailable("Remote artwork service is not available."))?;
     let image = remote.image(ctx, hash, size).await?;
+    finish_image(image, REVALIDATE_CACHE, is_head, inm_headers)
+}
+
+async fn serve_enriched_art(
+    ctx: &Ctx,
+    enricher: &dyn ArtworkEnricher,
+    raw_id: &str,
+    size: Option<u32>,
+    is_head: bool,
+    inm_headers: &[(String, Vec<u8>)],
+) -> Result<ArtOutcome, ApiError> {
+    let Some(image) = enricher.resolve_on_demand(ctx, raw_id, size).await? else {
+        return Err(ApiError::not_found("Artwork was not found."));
+    };
+    finish_image(image, REVALIDATE_CACHE, is_head, inm_headers)
+}
+
+fn finish_image(
+    image: Image,
+    cache: &'static [u8],
+    is_head: bool,
+    inm_headers: &[(String, Vec<u8>)],
+) -> Result<ArtOutcome, ApiError> {
     let etag = format!("\"{}\"", image.etag);
     if if_none_match_etag(inm_headers, &image.etag) {
-        return Ok(ArtOutcome::NotModified {
-            etag,
-            cache: REVALIDATE_CACHE,
-        });
+        return Ok(ArtOutcome::NotModified { etag, cache });
     }
     let (len, bytes) = read_image_body(image.body, is_head)?;
     Ok(ArtOutcome::Found {
         mime: image.mime,
         etag,
-        cache: REVALIDATE_CACHE,
+        cache,
         len,
         bytes,
     })
@@ -200,11 +238,11 @@ fn load_art(
     })
 }
 
-/// Only `al-<digits>-<32-lowercase-hex>` embeds the original image's content
-/// hash in the URL and is safe to mark `immutable`. Mutable ids (such as
-/// `pl-<id>` or non-hashed custom ids) always revalidate.
+/// Only `al-<digits>-<32-lowercase-hex>` and `tr-<digits>-<32-lowercase-hex>`
+/// embed the original image's content hash in the URL and are safe to mark
+/// `immutable`. Mutable ids (such as `pl-<id>` or unhashed ids) always revalidate.
 fn is_content_hashed_art_id(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix("al-") else {
+    let Some(rest) = id.strip_prefix("al-").or_else(|| id.strip_prefix("tr-")) else {
         return false;
     };
     let Some((num, hash)) = rest.split_once('-') else {
@@ -214,6 +252,15 @@ fn is_content_hashed_art_id(id: &str) -> bool {
         && num.bytes().all(|b| b.is_ascii_digit())
         && hash.len() == 32
         && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `id` is an unhashed local album or track artwork request (`al-<digits>`
+/// or `tr-<digits>`) eligible for on-demand cover art enrichment.
+fn is_enrichable_entity_art_id(id: &str) -> bool {
+    let Some(num) = id.strip_prefix("al-").or_else(|| id.strip_prefix("tr-")) else {
+        return false;
+    };
+    !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn map_art_lookup_err(err: Box<dyn timbre_kernel::Failure>) -> ApiError {

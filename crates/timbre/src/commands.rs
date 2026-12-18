@@ -122,7 +122,19 @@ pub(crate) fn classify(ctx: &Ctx, outcome: Fallible) -> Outcome {
 ///
 /// Propagates the handler's failure; an unknown command is `timbre.usage`.
 pub(crate) async fn dispatch(ctx: &Ctx, kernel: &Kernel, args: &[String]) -> Fallible {
-    let Some((handler, rest)) = kernel.find_command(args) else {
+    let found = kernel.find_command(args).or_else(|| {
+        let (first, tail) = args.split_first()?;
+        if first == "backfill-artwork" {
+            let mut normalized = Vec::with_capacity(tail.len() + 2);
+            normalized.push("backfill".to_owned());
+            normalized.push("artwork".to_owned());
+            normalized.extend_from_slice(tail);
+            kernel.find_command(&normalized)
+        } else {
+            None
+        }
+    });
+    let Some((handler, rest)) = found else {
         // The usage failure is the answer here; a stdout that cannot take
         // the command list does not change what went wrong.
         let _ = help_list(ctx, kernel);
@@ -319,5 +331,38 @@ mod tests {
             .find_command(&["db".to_owned(), "vacuum".to_owned()])
             .expect("the bare `db` name is the longest prefix");
         assert_eq!(rest, ["vacuum".to_owned()]);
+    }
+
+    #[test]
+    fn backfill_artwork_alias_dispatches_to_backfill_artwork_command() {
+        fn record(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
+            Box::pin(async move {
+                ctx.say(format_args!("args={}", args.join(",")))?;
+                Ok(())
+            })
+        }
+        let mut registry = Registry::new();
+        registry
+            .command("backfill artwork", "backfill", record)
+            .expect("register backfill artwork");
+        let output = timbre_kernel::testing::Shared::default();
+        let resources = timbre_kernel::Resources::new()
+            .with(Arc::new(timbre_kernel::command::Output::new(Box::new(
+                output.clone(),
+            ))))
+            .expect("output");
+        let kernel = registry.finish_with_resources(
+            timbre_kernel::Logger::stdout(timbre_kernel::LogFilter::default()),
+            Arc::new(timbre_kernel::ThreadRuntime::new()),
+            resources,
+        );
+        let ctx = Ctx::root(&kernel).for_cli();
+        let args = vec![
+            "backfill-artwork".to_owned(),
+            "--limit".to_owned(),
+            "5".to_owned(),
+        ];
+        timbre_kernel::block_on(dispatch(&ctx, &kernel, &args)).expect("dispatch succeeds");
+        assert_eq!(output.text().trim(), "args=--limit,5");
     }
 }

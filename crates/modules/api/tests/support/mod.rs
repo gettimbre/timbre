@@ -16,7 +16,7 @@ pub(crate) mod stubs;
 
 use activity::MockActivity;
 use catalog::{MockCatalog, MockFolders};
-use media::{MockArtwork, MockMedia};
+use media::{MockArtwork, MockEnricher, MockMedia};
 use playlists::MockPlaylists;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use stubs::{MockDeviceControl, MockDirectory, StubProvider};
 use timbre_edge_api::serde_json::{self, Value};
 use timbre_edge_config::Config;
 use timbre_kernel::activity::Activity;
-use timbre_kernel::artwork::Artwork;
+use timbre_kernel::artwork::{Artwork, ArtworkEnricher};
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::credential::CredentialKind;
 use timbre_kernel::directory::{DeviceControl, Directory};
@@ -84,6 +84,7 @@ pub(crate) struct Harness {
     pub(crate) playlists: Arc<MockPlaylists>,
     pub(crate) media: Arc<MockMedia>,
     pub(crate) artwork: Arc<MockArtwork>,
+    pub(crate) enricher: Arc<MockEnricher>,
     pub(crate) catalog: Arc<MockCatalog>,
     pub(crate) directory: Arc<MockDirectory>,
 }
@@ -100,6 +101,7 @@ impl Harness {
         let catalog = Arc::new(MockCatalog::new());
         let media = Arc::new(MockMedia::new());
         let artwork = Arc::new(MockArtwork::new());
+        let enricher = Arc::new(MockEnricher::new());
         let folders = Arc::new(MockFolders);
         let playlists = Arc::new(MockPlaylists::new());
         let activity = Arc::new(MockActivity::new());
@@ -131,6 +133,8 @@ impl Harness {
         if features.artwork {
             let port: Arc<dyn Artwork> = artwork.clone();
             reg.provide(port).unwrap();
+            let enrich_port: Arc<dyn ArtworkEnricher> = enricher.clone();
+            reg.provide(enrich_port).unwrap();
         }
         if features.folders {
             let port: Arc<dyn Folders> = folders;
@@ -176,6 +180,7 @@ impl Harness {
             playlists,
             media,
             artwork,
+            enricher,
             catalog,
             directory,
         }

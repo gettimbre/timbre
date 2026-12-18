@@ -9,6 +9,7 @@ mod commands;
 mod config;
 mod credits;
 mod digest;
+mod enrich;
 pub mod failures;
 mod group;
 mod imports;
@@ -37,8 +38,10 @@ pub mod fuzzing {
     }
 }
 
+pub use config::CoverArtOverride;
+
 use std::sync::{Arc, Mutex, OnceLock};
-use timbre_kernel::artwork::Artwork;
+use timbre_kernel::artwork::{Artwork, ArtworkEnricher};
 use timbre_kernel::catalog::{Catalog, ScanStatus};
 use timbre_kernel::library_tree::LibraryTree;
 use timbre_kernel::{Ctx, Fallible, Permission, Port, Registry};
@@ -50,6 +53,7 @@ pub(crate) const READ_PERMISSION: Permission = Permission::new("library.read");
 struct Library {
     scan: Mutex<ScanStatus>,
     art: art::ArtCache,
+    enrich: enrich::Enricher,
     settings: OnceLock<Arc<config::Settings>>,
 }
 
@@ -93,6 +97,7 @@ impl Port for Library {}
 trait LibraryState: Port {
     fn scan(&self) -> &Mutex<ScanStatus>;
     fn settings(&self) -> &OnceLock<Arc<config::Settings>>;
+    fn enrich(&self) -> &enrich::Enricher;
 }
 
 impl LibraryState for Library {
@@ -102,6 +107,10 @@ impl LibraryState for Library {
 
     fn settings(&self) -> &OnceLock<Arc<config::Settings>> {
         &self.settings
+    }
+
+    fn enrich(&self) -> &enrich::Enricher {
+        &self.enrich
     }
 }
 
@@ -133,13 +142,16 @@ fn settings(library: &dyn LibraryState) -> Fallible<&Arc<config::Settings>> {
 pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     let library = Arc::new(Library::default());
+    let enricher = Arc::new(enrich::LibraryEnricher(Arc::clone(&library)));
     registry.provide::<dyn Catalog>(library.clone())?;
     registry.provide::<dyn Artwork>(library.clone())?;
+    registry.provide::<dyn ArtworkEnricher>(enricher)?;
     registry.provide::<dyn LibraryTree>(library.clone())?;
     registry.provide::<dyn LibraryState>(library)?;
     registry.migration("library", 1, include_str!("schema.sql"))?;
     registry.migration("library", 2, include_str!("sync.sql"))?;
     registry.migration("library", 3, include_str!("keys.sql"))?;
+    registry.migration("library", 4, include_str!("enriched_art.sql"))?;
     registry.permission(SCAN_PERMISSION, "Run a library scan")?;
     registry.permission(READ_PERMISSION, "Read and stream the local music library")?;
     registry.job(log_events::SCAN_RUN, jobs::scan)?;
@@ -148,6 +160,11 @@ pub fn register(registry: &mut Registry) -> Fallible {
         "scan",
         "Scan music roots (use --full to reread all tags).",
         commands::scan,
+    )?;
+    registry.command(
+        "backfill artwork",
+        "Enrich missing local library cover art from linked providers and public APIs (alias: backfill-artwork).",
+        commands::backfill_artwork,
     )?;
     registry.command(
         "library explain",

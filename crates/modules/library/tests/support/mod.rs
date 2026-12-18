@@ -3,6 +3,8 @@
     reason = "fixture setup failures must fail the test"
 )]
 
+pub(crate) mod enrich;
+
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};

@@ -1,0 +1,25 @@
+[package]
+name = "timbre-edge-coverart"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+percent-encoding.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+timbre-edge-fetch.workspace = true
+timbre-edge-image.workspace = true
+timbre-edge-text.workspace = true
+timbre-kernel.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+image.workspace = true
+timbre-kernel = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

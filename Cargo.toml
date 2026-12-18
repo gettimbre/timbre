@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/modules/updates", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/release", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/entities", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/mirror", "crates/modules/playlists", "crates/modules/providers", "crates/modules/radio", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/modules/updates", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/coverart", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/fetch", "crates/edge/plugin", "crates/edge/release", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
 # `fuzz/` and `plugin-sdk/` are separate workspaces (own `[workspace]` and
 # lockfile): nightly/clang live in `fuzz/`, and the small FFI shim for child
 # plugins (`dup2`, Job Objects, `PR_SET_PDEATHSIG`) lives in `plugin-sdk/` so
@@ -57,6 +57,7 @@ timbre-edge-api = { path = "crates/edge/api" }
 timbre-edge-byteserve = { path = "crates/edge/byteserve" }
 timbre-edge-codec = { path = "crates/edge/codec" }
 timbre-edge-config = { path = "crates/edge/config" }
+timbre-edge-coverart = { path = "crates/edge/coverart" }
 timbre-edge-crypto = { path = "crates/edge/crypto" }
 timbre-edge-fetch = { path = "crates/edge/fetch" }
 timbre-edge-fswatch = { path = "crates/edge/fswatch" }

@@ -14,6 +14,7 @@ use timbre_edge_api::model_activity::{
 use timbre_edge_api::params;
 use timbre_edge_api::time::from_unix_ms;
 use timbre_kernel::activity::{Activity, SaveBookmark, SavePlayQueue, Scrobble};
+use timbre_kernel::artwork::ArtworkEnricher;
 use timbre_kernel::entity::{EntityKind, Retention};
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::text::clean_label;
@@ -39,6 +40,11 @@ pub(crate) fn now_playing(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response
         let body: NowPlayingRequest = parse_json_body(&req)?;
         let client = resolve_client(&req, body.client.as_deref())?;
         let _ = body.position_ms;
+        if !body.track_id.contains('~')
+            && let Some(enricher) = ctx.ports().get::<dyn ArtworkEnricher>()
+        {
+            enricher.enqueue_track(&ctx, &body.track_id);
+        }
         materialize_remote_ids(
             &ctx,
             &user,

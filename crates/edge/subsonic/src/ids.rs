@@ -76,10 +76,14 @@ pub fn parse_entity(wire: &str) -> Option<EntityRef<'_>> {
     }
 }
 
-/// Whether `wire` has the canonical artwork id shape `al-<id>-<32-lower-hex>`.
+/// Whether `wire` has the canonical artwork id shape `al-<id>-<32-lower-hex>`
+/// or `tr-<id>-<32-lower-hex>`.
 #[must_use]
 pub fn is_art_id(wire: &str) -> bool {
-    let Some(rest) = wire.strip_prefix("al-") else {
+    let Some(rest) = wire
+        .strip_prefix("al-")
+        .or_else(|| wire.strip_prefix("tr-"))
+    else {
         return false;
     };
     let Some((id, hash)) = rest.rsplit_once('-') else {

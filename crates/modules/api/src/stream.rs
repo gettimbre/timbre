@@ -13,6 +13,7 @@ use timbre_edge_api::params;
 use timbre_edge_byteserve::{
     ServeOptions, serve_asset, serve_timed, serve_timed_head, serve_transcoded,
 };
+use timbre_kernel::artwork::ArtworkEnricher;
 use timbre_kernel::catalog::{Catalog, MediaSource};
 use timbre_kernel::directory::{StreamFormat, StreamProfile};
 use timbre_kernel::entity::{EntityKind, EntityRef};
@@ -38,6 +39,9 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Ok(id) => id.to_owned(),
             Err(err) => return Ok(err.into_response(&ctx)),
         };
+        if req.method != Method::Head {
+            enqueue_local_art(&ctx, &id);
+        }
         let offset_ms = match params::opt_u64(&req, "offset_ms") {
             Ok(v) => v.unwrap_or(0),
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
@@ -84,6 +88,9 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
             Ok(id) => id.to_owned(),
             Err(err) => return Ok(err.into_response(&ctx)),
         };
+        if req.method != Method::Head {
+            enqueue_local_art(&ctx, &id);
+        }
         let body: StreamDecisionRequest = match parse_optional_json_body(&req) {
             Ok(body) => body,
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
@@ -107,6 +114,7 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
             };
         }
         let target_id = linked.clone().unwrap_or(id);
+        enqueue_local_art(&ctx, &target_id);
 
         let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
             return Ok(
@@ -169,6 +177,9 @@ pub(crate) fn transcode(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>>
             Ok(id) => id.to_owned(),
             Err(err) => return Ok(err.into_response(&ctx)),
         };
+        if req.method != Method::Head {
+            enqueue_local_art(&ctx, &id);
+        }
         let parsed = match parse_transcode_query(&req) {
             Ok(parsed) => parsed,
             Err(err) => return Ok(err.into_response(&ctx)),
@@ -187,6 +198,9 @@ pub(crate) fn transcode(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>>
             .unwrap_or(TargetCodec::Opus);
         let bitrate_kbps = parsed.bitrate.or(effective.max_bitrate_kbps);
         let head_only = req.method == Method::Head;
+        if !head_only {
+            enqueue_local_art(&ctx, &id);
+        }
         let transcode_req = TranscodeRequest {
             track_id: id,
             codec,
@@ -203,6 +217,14 @@ pub(crate) fn transcode(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>>
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }
     })
+}
+
+fn enqueue_local_art(ctx: &Ctx, id: &str) {
+    if !id.contains('~')
+        && let Some(enricher) = ctx.ports().get::<dyn ArtworkEnricher>()
+    {
+        enricher.enqueue_track(ctx, id);
+    }
 }
 
 struct TranscodeQuery {

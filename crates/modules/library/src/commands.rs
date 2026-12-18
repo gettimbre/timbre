@@ -35,6 +35,15 @@ pub(crate) fn scan(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
     })
 }
 
+pub(crate) fn backfill_artwork(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
+    Box::pin(async move {
+        let opts = crate::enrich::backfill::parse_args(&args)?;
+        let library = crate::state(&ctx)?;
+        let settings = Arc::clone(crate::settings(library.as_ref())?);
+        crate::enrich::backfill::run(&ctx, library.enrich(), &settings, opts)
+    })
+}
+
 pub(crate) fn explain(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
         let [path] = args.as_slice() else {
@@ -51,7 +60,7 @@ pub(crate) fn explain(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
 fn describe(ctx: &Ctx, path: &Path) -> Fallible {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     shared_db(ctx)?.get(ctx)?.read(|sql| {
-        let item = one(sql, "SELECT t.id,t.fingerprint,a.album_key,a.key_source,a.raw_group,a.compilation,t.cover_art,CASE WHEN EXISTS(SELECT 1 FROM library_tracks art WHERE art.art_hash=substr(t.cover_art,-32)) THEN 'embedded' WHEN t.cover_art IS NOT NULL THEN 'sidecar' END,a.id,(SELECT art.path FROM library_folder_art art WHERE art.hash=substr(t.cover_art,-32) ORDER BY art.folder_id LIMIT 1) FROM library_tracks t JOIN library_albums a ON a.id=t.album_id JOIN library_track_paths p ON p.track_id=t.id JOIN library_roots r ON r.id=p.root_id WHERE p.absolute=?1 OR p.absolute=?2 OR t.canonical=?2 ORDER BY r.ordinal,p.relative LIMIT 1", params![path_to_bytes(path), path_to_bytes(&canonical)], |row| Ok(Explanation {
+        let item = one(sql, "SELECT t.id,t.fingerprint,a.album_key,a.key_source,a.raw_group,a.compilation,t.cover_art,CASE WHEN EXISTS(SELECT 1 FROM library_tracks art WHERE art.art_hash=substr(t.cover_art,-32)) THEN 'embedded' WHEN EXISTS(SELECT 1 FROM library_folder_art art WHERE art.hash=substr(t.cover_art,-32)) THEN 'sidecar' WHEN EXISTS(SELECT 1 FROM library_enriched_art art WHERE art.hash=substr(t.cover_art,-32)) THEN 'enriched' END,a.id,(SELECT art.path FROM library_folder_art art WHERE art.hash=substr(t.cover_art,-32) ORDER BY art.folder_id LIMIT 1) FROM library_tracks t JOIN library_albums a ON a.id=t.album_id JOIN library_track_paths p ON p.track_id=t.id JOIN library_roots r ON r.id=p.root_id WHERE p.absolute=?1 OR p.absolute=?2 OR t.canonical=?2 ORDER BY r.ordinal,p.relative LIMIT 1", params![path_to_bytes(path), path_to_bytes(&canonical)], |row| Ok(Explanation {
             track: row.get(0)?, fingerprint: row.get(1)?, key: row.get(2)?, key_source: row.get(3)?, group: row.get(4)?, compilation: row.get(5)?, art: row.get(6)?, art_source: row.get(7)?, album: row.get(8)?, art_path: crate::store::optional_path(row, 9)?,
         }))?;
         let track = item.track;

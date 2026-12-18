@@ -6,6 +6,20 @@ use timbre_edge_config::{Config, serde};
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::{Ctx, Fallible};
 
+/// Set to `1` (or `true`, `yes`) to disable outbound cover art enrichment
+/// regardless of `[library].enrich_cover_art`.
+const NO_ENRICH_ENV: &str = "TIMBRE_NO_ARTWORK_ENRICH";
+/// Default negative-cache TTL for missing cover art lookups (7 days).
+const DEFAULT_NEGATIVE_TTL_SECS: u64 = 7 * 24 * 3600;
+/// Default cap on `<data_dir>/enriched_art` original storage (1024 MiB).
+const DEFAULT_ENRICH_CACHE_MB: u64 = 1024;
+
+/// Test-only kernel resource overriding the [`timbre_edge_coverart::ResolverConfig`]
+/// used by library cover art enrichment (for loopback mock tests).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct CoverArtOverride(pub timbre_edge_coverart::ResolverConfig);
+
 #[derive(serde::Deserialize)]
 #[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
 #[expect(
@@ -24,6 +38,12 @@ pub(crate) struct Settings {
     pub(crate) import_dir: Option<PathBuf>,
     /// Require `library.read` permission for non-CLI catalog, artwork, folder, and file reads.
     pub(crate) require_permission: bool,
+    /// Enable on-demand cover art enrichment from linked providers and public APIs.
+    pub(crate) enrich_cover_art: bool,
+    /// Negative-cache TTL in seconds for unresolved cover art lookups (default: 7 days).
+    pub(crate) enrich_negative_ttl_secs: u64,
+    /// Disk budget in MiB for `<data_dir>/enriched_art/` verified originals.
+    pub(crate) enrich_max_cache_mb: u64,
 }
 
 impl Default for Settings {
@@ -38,11 +58,18 @@ impl Default for Settings {
             tags: BTreeMap::new(),
             import_dir: None,
             require_permission: false,
+            enrich_cover_art: true,
+            enrich_negative_ttl_secs: DEFAULT_NEGATIVE_TTL_SECS,
+            enrich_max_cache_mb: DEFAULT_ENRICH_CACHE_MB,
         }
     }
 }
 
 impl Settings {
+    pub(crate) fn enrich_enabled(&self) -> bool {
+        self.enrich_cover_art && !env_disables(std::env::var(NO_ENRICH_ENV).ok().as_deref())
+    }
+
     pub(crate) fn load(ctx: &Ctx) -> Fallible<Self> {
         let config = ctx
             .resource::<Config>()
@@ -88,6 +115,10 @@ impl Settings {
 
 pub(crate) fn shared_db(ctx: &Ctx) -> Fallible<Arc<SharedDatabase>> {
     SharedDatabase::require(ctx, LibraryFailure::NotConfigured)
+}
+
+fn env_disables(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 fn projected_path(path: &Path) -> Fallible<PathBuf> {

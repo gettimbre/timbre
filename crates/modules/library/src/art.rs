@@ -27,10 +27,11 @@ pub(crate) struct ArtCache {
 impl Artwork for Library {
     fn image(&self, ctx: &Ctx, id: &str, size: Option<u32>) -> Fallible<Image> {
         self.require_read(ctx)?;
-        let (id, hash) = parse_id(id).ok_or_else(|| LibraryFailure::NotFound.boxed())?;
+        let parsed = parse_id(id).ok_or_else(|| LibraryFailure::NotFound.boxed())?;
         let shared = shared_db(ctx)?;
         let db = shared.get(ctx)?;
-        db.read(|sql| exists(sql, id, hash))?;
+        db.read(|sql| exists(sql, parsed))?;
+        let hash = parsed.hash;
         let Some(size) = size else {
             let (mime, bytes) = stored_art(ctx, db, hash)?;
             return Ok(Image {
@@ -110,7 +111,8 @@ enum Locator {
 }
 
 fn stored_art(ctx: &Ctx, db: &Database, hash: &str) -> Fallible<(String, Vec<u8>)> {
-    let (mime, sources) = db.read(|sql| {
+    use timbre_edge_sqlite::rusqlite::OptionalExtension as _;
+    let (mime, sources, enriched_file) = db.read(|sql| {
         let mime = one(sql, "SELECT mime FROM library_art WHERE hash=?1", [hash], |row| row.get(0))?;
         let sources = all(sql,
             "SELECT p.absolute,r.path,e.offset,e.length,e.picture FROM library_tracks t JOIN library_embedded_art e ON e.track_id=t.id JOIN library_track_paths p ON p.track_id=t.id JOIN library_roots r ON r.id=p.root_id WHERE t.art_hash=?1 UNION ALL SELECT a.path,r.path,NULL,NULL,NULL FROM library_folder_art a JOIN library_folders f ON f.id=a.folder_id JOIN library_roots r ON r.id=f.root_id WHERE a.hash=?1",
@@ -122,7 +124,15 @@ fn stored_art(ctx: &Ctx, db: &Database, hash: &str) -> Fallible<(String, Vec<u8>
                 };
                 Ok((row_path(row, 0)?, row_path(row, 1)?, location))
             })?;
-        Ok((mime, sources))
+        let enriched_file: Option<String> = sql
+            .query_row(
+                "SELECT file_name FROM library_enriched_art WHERE hash=?1",
+                [hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(timbre_edge_sqlite::failures::query_error)?;
+        Ok((mime, sources, enriched_file))
     })?;
     for (path, root, locator) in sources {
         let bytes = contained(&path, &root)
@@ -138,6 +148,11 @@ fn stored_art(ctx: &Ctx, db: &Database, hash: &str) -> Fallible<(String, Vec<u8>
             hash = hash,
             path = path.to_string_lossy().as_ref()
         );
+    }
+    if let Some(file_name) = enriched_file
+        && let Some(bytes) = crate::enrich::disk::read_original(db.path(), &file_name, hash)?
+    {
+        return Ok((mime, bytes));
     }
     Err(LibraryFailure::NotFound.boxed())
 }
@@ -176,13 +191,35 @@ fn jpeg(body: ImageBody, bytes: &[u8]) -> Image {
     }
 }
 
-fn parse_id(value: &str) -> Option<(i64, &str)> {
+#[derive(Clone, Copy)]
+enum ArtScope {
+    Album,
+    Track,
+}
+
+#[derive(Clone, Copy)]
+struct ParsedArtId<'a> {
+    scope: ArtScope,
+    id: i64,
+    hash: &'a str,
+}
+
+fn parse_id(value: &str) -> Option<ParsedArtId<'_>> {
     let (kind, rest) = value.split_once('-')?;
     let (id, hash) = rest.split_once('-')?;
-    if kind != "al" || !valid_hash(hash) {
+    if !valid_hash(hash) {
         return None;
     }
-    Some((id.parse().ok()?, hash))
+    let scope = match kind {
+        "al" => ArtScope::Album,
+        "tr" => ArtScope::Track,
+        _ => return None,
+    };
+    Some(ParsedArtId {
+        scope,
+        id: id.parse().ok()?,
+        hash,
+    })
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -192,13 +229,18 @@ fn valid_hash(hash: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn exists(sql: &Connection, id: i64, hash: &str) -> Fallible {
-    let valid: bool = one(
-        sql,
-        "SELECT EXISTS(SELECT 1 FROM library_albums WHERE id=?1 AND cover_art=?2)",
-        params![id, format!("al-{id}-{hash}")],
-        |row| row.get(0),
-    )?;
+fn exists(sql: &Connection, parsed: ParsedArtId<'_>) -> Fallible {
+    let (query, expected) = match parsed.scope {
+        ArtScope::Album => (
+            "SELECT EXISTS(SELECT 1 FROM library_albums WHERE id=?1 AND cover_art=?2)",
+            format!("al-{}-{}", parsed.id, parsed.hash),
+        ),
+        ArtScope::Track => (
+            "SELECT EXISTS(SELECT 1 FROM library_tracks WHERE id=?1 AND cover_art=?2)",
+            format!("tr-{}-{}", parsed.id, parsed.hash),
+        ),
+    };
+    let valid: bool = one(sql, query, params![parsed.id, expected], |row| row.get(0))?;
     if valid {
         Ok(())
     } else {

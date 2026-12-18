@@ -165,6 +165,12 @@ impl Entities for EntitiesService {
             )
         })
     }
+
+    fn linked_art_id(&self, ctx: &Ctx, local_track_id: &str) -> Fallible<Option<String>> {
+        shared_db(ctx)?
+            .get(ctx)?
+            .read(|sql| store::links::linked_art_id(sql, local_track_id))
+    }
 }
 
 pub(crate) async fn materialize_impl(

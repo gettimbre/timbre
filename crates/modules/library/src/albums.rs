@@ -81,7 +81,7 @@ pub(crate) fn regroup(
         crate::search::forget(sql, crate::search::Entity::Artist, &artists)?;
         crate::sync::record_tombstones(sql, CatalogEntityKind::Artist, &artists)?;
         crate::sync::touch_surviving_artists(sql, &affected_artists)?;
-        exec(sql, "DELETE FROM library_art WHERE NOT EXISTS(SELECT 1 FROM library_folder_art WHERE hash=library_art.hash) AND NOT EXISTS(SELECT 1 FROM library_tracks WHERE art_hash=library_art.hash)", [])?;
+        exec(sql, "DELETE FROM library_art WHERE NOT EXISTS(SELECT 1 FROM library_folder_art WHERE hash=library_art.hash) AND NOT EXISTS(SELECT 1 FROM library_tracks WHERE art_hash=library_art.hash) AND NOT EXISTS(SELECT 1 FROM library_enriched_art WHERE hash=library_art.hash)", [])?;
         if incremental { Ok(()) } else { crate::search::index(sql) }
     })?;
     Ok(true)
@@ -189,6 +189,9 @@ fn write(
     crate::sync::clear_tombstone(sql, CatalogEntityKind::Album, album)?;
     let art_id = write_cover(sql, album, group)?;
     credits::replace(sql, None, Some(album), &album_credits)?;
+    if let Some(ref art) = art_id {
+        crate::enrich::store::propagate_artist_cover_for_album(sql, album, art)?;
+    }
     for (song, overridden) in &group.songs {
         update_song(
             sql,
@@ -234,15 +237,18 @@ fn write_cover(sql: &Connection, album: i64, group: &AlbumGroup) -> Fallible<Opt
         .min_by_key(|(not_front, _)| *not_front);
     let art_id = if let Some((_, hash)) = embedded {
         Some(format!("al-{album}-{hash}"))
-    } else {
-        sql.query_row(
+    } else if let Some(hash) = sql
+        .query_row(
             "SELECT hash FROM library_folder_art WHERE folder_id=?1",
             [group.raw.folder],
             |row| row.get::<_, String>(0),
         )
         .optional()
         .map_err(timbre_edge_sqlite::failures::query_error)?
-        .map(|hash| format!("al-{album}-{hash}"))
+    {
+        Some(format!("al-{album}-{hash}"))
+    } else {
+        crate::enrich::store::album_enriched_cover(sql, album)?
     };
     exec(
         sql,
@@ -260,11 +266,15 @@ fn update_song(
     override_key: Option<&group::Raw>,
     settings: &Settings,
 ) -> Fallible {
+    let track_art = match art {
+        Some(album_art) => Some(album_art.to_owned()),
+        None => crate::enrich::store::track_enriched_cover(sql, song.id)?,
+    };
     let seq = crate::sync::next_seq(sql)?;
     exec(
         sql,
         "UPDATE library_tracks SET album_id=?1,disc=?2,cover_art=?3,change_seq=?4 WHERE id=?5",
-        params![album, song.disc(), art, seq, song.id],
+        params![album, song.disc(), track_art, seq, song.id],
     )?;
     crate::sync::clear_tombstone(sql, CatalogEntityKind::Track, song.id)?;
     exec(

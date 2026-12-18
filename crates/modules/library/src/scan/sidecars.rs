@@ -29,7 +29,9 @@ pub(super) fn folder_art(
     root: &Path,
     scan: &mut ArtScan,
 ) -> Option<(media::ArtData, PathBuf)> {
-    for stem in ["cover", "folder", "front"] {
+    for stem in [
+        "cover", "folder", "front", "album", "albumart", "artwork", "thumb",
+    ] {
         for file in folder.files.iter().filter(|file| {
             file.kind == Kind::Image
                 && file

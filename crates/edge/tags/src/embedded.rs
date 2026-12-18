@@ -43,7 +43,17 @@ impl Default for Embedded {
 const FRONT_COVER: u8 = 3;
 /// Media types the image edge crate decodes. An unsupported picture is still
 /// described, but it never takes the candidate slot a usable cover needs.
-const SUPPORTED: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
+/// Includes the non-standard `image/jpg` label emitted by legacy taggers.
+const SUPPORTED: [&str; 4] = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+
+/// Sniff JPEG, PNG, or WebP magic bytes when a tag omits its MIME type.
+fn has_supported_signature(bytes: &[u8]) -> bool {
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let is_webp =
+        bytes.len() >= 12 && bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+    is_jpeg || is_png || is_webp
+}
 
 impl Embedded {
     pub(crate) fn wanting(wanted: Wanted) -> Self {
@@ -63,9 +73,12 @@ impl Embedded {
         let mime = picture
             .mime_type()
             .map(|mime| limits::text(mime.as_str().to_owned(), limits::MAX_TEXT_BYTES));
-        let usable = mime
-            .as_deref()
-            .is_some_and(|mime| SUPPORTED.contains(&mime.to_ascii_lowercase().as_str()));
+        let usable = match mime.as_deref() {
+            Some(label) if !label.trim().is_empty() => {
+                SUPPORTED.contains(&label.trim().to_ascii_lowercase().as_str())
+            }
+            _ => has_supported_signature(picture.data()),
+        };
         let wanted = match self.wanted {
             Wanted::Index(index) => index == position,
             Wanted::Candidates => {
