@@ -68,6 +68,10 @@ name = "auth_cli"
 required-features = ["auth"]
 
 [[test]]
+name = "diagnostics"
+required-features = ["api", "auth", "library"]
+
+[[test]]
 name = "ownership"
 path = "tests/ownership/main.rs"
 required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "stream"]
