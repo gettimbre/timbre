@@ -84,8 +84,16 @@ fn old_slots(target: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 
 /// The exclusive hold on one target, released when dropped. The lock file
 /// stays: removing it would let a waiter lock a file nobody else sees.
+/// Unlock explicitly before closing so a sibling thread mid-`fork` before
+/// `exec` cannot keep the `flock` alive past drop.
 struct SwapLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for SwapLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the update lock of `target`, failing at once when another update
@@ -99,7 +107,7 @@ fn lock(target: &Path) -> Fallible<SwapLock> {
         .open(&path)
         .map_err(|error| install_error(&path, "open", &error))?;
     match file.try_lock() {
-        Ok(()) => Ok(SwapLock { _file: file }),
+        Ok(()) => Ok(SwapLock { file }),
         Err(std::fs::TryLockError::WouldBlock) => Err(ReleaseFailure::Install(format!(
             "another update of {} is running",
             target.display()
