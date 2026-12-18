@@ -40,6 +40,11 @@ fn an_upstream_auth_rejection_asks_for_a_relink_without_answering_401() {
 #[test]
 fn plugin_failures_expose_structured_reasons() {
     assert_eq!(rpc("upstream_err", 502).reason(), Some("upstream_error"));
+    assert_eq!(rpc("upstream.bot_check", 503).reason(), Some("bot_check"));
+    assert_eq!(
+        rpc("upstream.cipher", 502).reason(),
+        Some("stream_ciphered")
+    );
     assert_eq!(rpc("rate_limit", 429).reason(), Some("rate_limited"));
     assert_eq!(
         PluginFailure::Timeout {

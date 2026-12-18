@@ -340,6 +340,12 @@ impl Failure for PluginFailure {
             Self::RpcError { remote_code, .. } if is_slow_down(remote_code) => {
                 Some("auth_slow_down")
             }
+            Self::RpcError { remote_code, .. } if remote_code == "upstream.bot_check" => {
+                Some("bot_check")
+            }
+            Self::RpcError { remote_code, .. } if remote_code == "upstream.cipher" => {
+                Some("stream_ciphered")
+            }
             Self::RpcError { status: 401, .. } => Some("relink_required"),
             Self::RpcError { status: 429, .. } => Some("rate_limited"),
             Self::RpcError {
