@@ -54,7 +54,7 @@ pub(crate) fn partition_providers(
     for slot in slots {
         let id = &slot.descriptor.id;
         let name = slot.descriptor.display_name.clone();
-        if !slot.descriptor.supports_search {
+        if slot.health == ProviderHealth::Disabled {
             continue;
         }
         if slot.health != ProviderHealth::Ready {
@@ -66,6 +66,9 @@ pub(crate) fn partition_providers(
                 elapsed_ms: 0,
                 error: Some(slot.health.as_str().to_owned()),
             });
+            continue;
+        }
+        if !slot.descriptor.supports_search {
             continue;
         }
         if slot.requires_account && !core.accounts.is_linked(user, id) {

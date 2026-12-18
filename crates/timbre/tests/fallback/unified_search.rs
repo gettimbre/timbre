@@ -164,3 +164,116 @@ fn unified_search_fans_out_deduplicates_ranks_quality_and_degrades_on_timeout() 
     })
     .unwrap();
 }
+
+fn has_source_state(sources: &[Value], source: &str, state: &str, non_empty: bool) -> bool {
+    sources.iter().any(|s| {
+        s.pointer("/source").and_then(Value::as_str) == Some(source)
+            && s.pointer("/state").and_then(Value::as_str) == Some(state)
+            && (!non_empty
+                || s.pointer("/item_count")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > 0))
+    })
+}
+
+fn item_titles(resp: &Value) -> Vec<&str> {
+    resp.pointer("/items")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|i| i.pointer("/title").and_then(Value::as_str))
+        .collect()
+}
+
+#[test]
+fn all_search_queries_anonymous_providers_and_preserves_partial_results_on_timeout() {
+    TokioRuntime::block_on(async {
+        let stack = Stack::new(
+            "unified-anon-partial",
+            "",
+            &[
+                Extra {
+                    id: "soundcloud",
+                    alt: "plays",
+                    requires_account: false,
+                    search_delay_ms: 0,
+                },
+                Extra {
+                    id: "bandcamp",
+                    alt: "plays",
+                    requires_account: false,
+                    search_delay_ms: 0,
+                },
+                Extra {
+                    id: "slowprov",
+                    alt: "plays",
+                    requires_account: false,
+                    search_delay_ms: 2_000,
+                },
+                Extra {
+                    id: "locked",
+                    alt: "plays",
+                    requires_account: true,
+                    search_delay_ms: 0,
+                },
+            ],
+        )
+        .await;
+
+        let (sc_st, sc_resp) = stack
+            .call(
+                Method::Get,
+                "/api/v1/search/unified?q=Fixture&source=soundcloud&kind=track",
+                &[],
+                b"",
+            )
+            .await;
+        assert_eq!(sc_st, 200, "{sc_resp}");
+        let sc_titles = item_titles(&sc_resp);
+        assert!(!sc_titles.is_empty(), "{sc_resp}");
+
+        let (all_st, all_resp) = stack
+            .call(
+                Method::Get,
+                "/api/v1/search/unified?q=Fixture&source=all&kind=track&timeout_ms=300",
+                &[],
+                b"",
+            )
+            .await;
+        assert_eq!(all_st, 200, "{all_resp}");
+
+        let sources = all_resp
+            .pointer("/sources")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert!(
+            has_source_state(sources, "soundcloud", "ok", true),
+            "{all_resp}"
+        );
+        assert!(
+            has_source_state(sources, "bandcamp", "ok", true),
+            "{all_resp}"
+        );
+        assert!(
+            has_source_state(sources, "slowprov", "timed_out", false),
+            "{all_resp}"
+        );
+        assert!(
+            has_source_state(sources, "locked", "skipped", false),
+            "{all_resp}"
+        );
+
+        let all_titles = item_titles(&all_resp);
+        assert!(
+            !all_titles.is_empty(),
+            "All must never collapse to 0: {all_resp}"
+        );
+        for title in sc_titles {
+            assert!(
+                all_titles.contains(&title),
+                "All must include SoundCloud match `{title}`: {all_resp}"
+            );
+        }
+    })
+    .unwrap();
+}

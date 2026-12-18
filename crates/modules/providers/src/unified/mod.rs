@@ -21,7 +21,7 @@ use crate::failures::ProvidersFailure;
 use crate::log_events;
 use crate::service::{ProvidersCore, ProvidersService};
 use dedup::{RawCandidate, deduplicate_and_rank};
-use fanout::{degraded_summary, join_all, join_two, run_source};
+use fanout::{degraded_summary, join_all, join_two, run_source_within};
 use library::{load_starred_track_ids, search_library_and_favorites};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,10 +35,12 @@ use timbre_kernel::providers::{
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, log};
 
-/// Default per-provider timeout so one slow plugin cannot stall federated search.
-const DEFAULT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(4);
+/// Default per-provider timeout so cold anonymous plugins succeed while slow
+/// ones cannot stall federated search.
+const DEFAULT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(8);
 const MIN_PROVIDER_TIMEOUT: Duration = Duration::from_millis(200);
-const MAX_PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
+const INITIAL_BOOT_WAIT_CAP: Duration = Duration::from_secs(2);
 const DEFAULT_LIMIT: usize = 30;
 const PER_PROVIDER_FETCH_CAP: usize = 25;
 
@@ -87,6 +89,9 @@ async fn execute_unified_search(
         .settings()
         .map_or_else(|_| Vec::new(), |s| s.source_priority.clone());
 
+    core.supervisor
+        .wait_initial_startup(ctx, timeout.min(INITIAL_BOOT_WAIT_CAP))
+        .await;
     let slots = core.supervisor.summaries();
     let provider_names: HashMap<String, String> = slots
         .iter()
@@ -270,7 +275,7 @@ async fn search_all_scope(
             let src_id = target.id.as_str().to_owned();
             let src_name = target.display_name.clone();
             async move {
-                run_source(src_id, src_name, async {
+                run_source_within(&ctx, src_id, src_name, timeout, async {
                     let page = browse::search_within(
                         &core,
                         &ctx,
@@ -347,7 +352,7 @@ fn collect_fanout_results(
         if outcome.status.state != UnifiedSourceState::Ok {
             log!(
                 ctx,
-                debug,
+                warn,
                 log_events::UNIFIED_SEARCH_SOURCE_FAILED,
                 source = outcome.source.as_str(),
                 code = outcome.status.error.as_deref().unwrap_or("unknown"),

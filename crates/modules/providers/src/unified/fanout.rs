@@ -7,11 +7,11 @@
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::Poll;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use timbre_edge_fetch::failures as fetch_fail;
 use timbre_edge_plugin::failures as plugin_fail;
 use timbre_kernel::providers::{UnifiedSourceState, UnifiedSourceStatus};
-use timbre_kernel::{Failure, Fallible};
+use timbre_kernel::{Ctx, Failure, Fallible};
 
 /// Outcome of polling one source task during unified search fan-out.
 pub(crate) struct SourceOutcome<T> {
@@ -53,8 +53,83 @@ where
     .await
 }
 
+/// Execute one source search future with a hard wall-clock deadline so a
+/// stalled provider never delays or drops partial results from faster sources.
+pub(crate) async fn run_source_within<T, F>(
+    ctx: &Ctx,
+    source: String,
+    source_name: String,
+    timeout: Duration,
+    fut: F,
+) -> SourceOutcome<T>
+where
+    F: Future<Output = Fallible<Vec<T>>>,
+{
+    let started = Instant::now();
+    let mut work = Box::pin(fut);
+    let mut sleep = ctx.sleep(timeout);
+    let outcome = poll_fn(|cx| {
+        if let Poll::Ready(result) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(result));
+        }
+        if sleep.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await;
+    drop(work);
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match outcome {
+        Some(Ok(items)) => {
+            let item_count = items.len();
+            SourceOutcome {
+                status: UnifiedSourceStatus {
+                    source: source.clone(),
+                    source_name,
+                    state: UnifiedSourceState::Ok,
+                    item_count,
+                    elapsed_ms,
+                    error: None,
+                },
+                source,
+                items,
+            }
+        }
+        Some(Err(failure)) => {
+            let state = classify_failure(&*failure);
+            let code = failure.code().as_str().to_owned();
+            SourceOutcome {
+                status: UnifiedSourceStatus {
+                    source: source.clone(),
+                    source_name,
+                    state,
+                    item_count: 0,
+                    elapsed_ms,
+                    error: Some(code),
+                },
+                source,
+                items: Vec::new(),
+            }
+        }
+        None => SourceOutcome {
+            status: UnifiedSourceStatus {
+                source: source.clone(),
+                source_name,
+                state: UnifiedSourceState::TimedOut,
+                item_count: 0,
+                elapsed_ms,
+                error: Some(plugin_fail::TIMEOUT.as_str().to_owned()),
+            },
+            source,
+            items: Vec::new(),
+        },
+    }
+}
+
 /// Execute one source search future, capturing elapsed time, item counts, and
 /// non-fatal timeout/failure classification.
+#[cfg(test)]
 pub(crate) async fn run_source<T, F>(
     source: String,
     source_name: String,
@@ -150,7 +225,14 @@ pub(crate) fn degraded_summary(statuses: &[UnifiedSourceStatus]) -> Option<Strin
         match st.state {
             UnifiedSourceState::TimedOut => notes.push(format!("{} timed out", st.source_name)),
             UnifiedSourceState::Failed => notes.push(format!("{} unavailable", st.source_name)),
-            UnifiedSourceState::Ok | UnifiedSourceState::Skipped => {}
+            UnifiedSourceState::Skipped => match st.error.as_deref() {
+                Some("starting") => notes.push(format!("{} starting", st.source_name)),
+                Some("degraded" | "failed") => {
+                    notes.push(format!("{} unavailable", st.source_name));
+                }
+                _ => {}
+            },
+            UnifiedSourceState::Ok => {}
         }
     }
     (!notes.is_empty()).then(|| notes.join("; "))
