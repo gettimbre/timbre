@@ -20,6 +20,7 @@ mod radio;
 mod radio_auto;
 mod search_unified;
 mod stream;
+mod stream_resolve;
 mod support;
 mod sync;
 mod system;

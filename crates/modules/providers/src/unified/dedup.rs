@@ -184,7 +184,10 @@ fn finalize_group(
     let sources = project_sources(&group.members);
 
     let mut iter = group.members.into_iter();
-    let (primary, _) = iter.next()?;
+    let (mut primary, _) = iter.next()?;
+    if !primary.is_preview {
+        primary.meta.preview = None;
+    }
     let mut relevance = score_relevance(&primary, query_canon, query_tokens);
     for (alt, _) in iter {
         relevance = relevance.max(score_relevance(&alt, query_canon, query_tokens));
@@ -242,6 +245,7 @@ fn compare_member_quality(
 ) -> std::cmp::Ordering {
     a.playable
         .cmp(&b.playable)
+        .then_with(|| (!a.is_preview).cmp(&(!b.is_preview)))
         .then_with(|| a.quality.tier.cmp(&b.quality.tier))
         .then_with(|| a.quality.score.cmp(&b.quality.score))
         .then_with(|| a.in_library.cmp(&b.in_library))
@@ -280,7 +284,9 @@ fn merge_into_group(
         if cand.quality.score > existing.quality.score {
             existing.quality = cand.quality;
             existing.playable = cand.playable;
+            existing.is_preview = cand.is_preview;
             existing.delivery = cand.delivery;
+            existing.meta = cand.meta;
         }
         if existing.art_id.is_none() {
             existing.art_id = cand.art_id;

@@ -253,3 +253,53 @@ fn favorites_and_library_lift_to_top_without_duplicates_and_upgrade_quality() {
     assert_eq!(out[0].sources[1].source, LIBRARY_SOURCE);
     assert!(!out[1].in_library);
 }
+
+#[test]
+fn dedup_prefers_full_stream_over_preview_and_clears_preview_metadata() {
+    use super::quality::rank_format_hint;
+    use timbre_kernel::entity::PreviewInfo;
+
+    let mut preview_cand = cand(
+        "yandex~p1",
+        "yandex",
+        "Proyom",
+        "SODA LUV",
+        Some(30_000),
+        rank_format_hint("mp3_320").expect("mp3_320 quality"),
+    );
+    preview_cand.isrc = Some("RUXXX2600001".to_owned());
+    preview_cand.is_preview = true;
+    preview_cand.meta.preview = Some(PreviewInfo {
+        is_preview: true,
+        full_duration_ms: Some(188_000),
+    });
+
+    let mut full_cand = cand(
+        "soundcloud~sc1",
+        "soundcloud",
+        "Proyom",
+        "SODA LUV",
+        Some(188_000),
+        rank_format_hint("mp3_128").expect("mp3_128 quality"),
+    );
+    full_cand.isrc = Some("RUXXX2600001".to_owned());
+    full_cand.source_rank = 1;
+
+    let items = deduplicate_and_rank(vec![preview_cand, full_cand], "SODA LUV Proyom", &[], 10);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].source, "soundcloud");
+    assert_eq!(items[0].duration_ms, Some(188_000));
+    assert!(items[0].meta.preview.is_none());
+    assert!(
+        items[0]
+            .sources
+            .iter()
+            .any(|s| s.source == "soundcloud" && !s.is_preview)
+    );
+    assert!(
+        items[0]
+            .sources
+            .iter()
+            .any(|s| s.source == "yandex" && s.is_preview)
+    );
+}

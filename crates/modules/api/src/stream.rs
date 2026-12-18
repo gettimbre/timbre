@@ -1,6 +1,9 @@
 //! Audio streaming, playback decision, and transcoding endpoints.
 
 use crate::profile;
+use crate::stream_resolve::{
+    apply_playback_headers, preview_header_value, remote_decision_response,
+};
 use crate::support::{ApiError, client_label, from_failure, path_param};
 use std::time::Duration;
 use timbre_edge_api::convert::stream_decision_wire;
@@ -18,7 +21,6 @@ use timbre_kernel::media::{
     ClientCapabilities, CodecProfile, Media, OpenedStream, StreamProbe, TargetCodec,
     TranscodeRequest,
 };
-use timbre_kernel::providers::PlaybackFallback;
 use timbre_kernel::{BoxFuture, Ctx, Fallible};
 
 /// Maximum direct-play codec entries accepted in one decision request.
@@ -47,10 +49,10 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         if req.method == Method::Head {
             return match media.head_stream(&ctx, &id).await {
                 Ok(StreamProbe::Asset(asset)) => {
-                    Ok(playback_source(&ctx, &id, serve_asset(&req, asset, &opts)))
+                    Ok(apply_playback_headers(&ctx, &id, serve_asset(&req, asset, &opts)).await)
                 }
                 Ok(StreamProbe::Timed { mime }) => {
-                    Ok(playback_source(&ctx, &id, serve_timed_head(&mime)))
+                    Ok(apply_playback_headers(&ctx, &id, serve_timed_head(&mime)).await)
                 }
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };
@@ -60,29 +62,14 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             .await
         {
             Ok(OpenedStream::Asset(asset)) => {
-                Ok(playback_source(&ctx, &id, serve_asset(&req, asset, &opts)))
+                Ok(apply_playback_headers(&ctx, &id, serve_asset(&req, asset, &opts)).await)
             }
-            Ok(OpenedStream::Timed(timed)) => Ok(playback_source(&ctx, &id, serve_timed(timed))),
+            Ok(OpenedStream::Timed(timed)) => {
+                Ok(apply_playback_headers(&ctx, &id, serve_timed(timed)).await)
+            }
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }
     })
-}
-
-/// Name the source of a remote id that plays from a fallback in
-/// `X-Timbre-Playback-Source` (`library` or the fallback provider id).
-fn playback_source(ctx: &Ctx, id: &str, response: Response) -> Response {
-    let found = EntityRef::parse_wire(EntityKind::Track, id)
-        .ok()
-        .filter(|track| !track.is_local())
-        .zip(ctx.principal().map(|p| p.user().clone()))
-        .zip(ctx.ports().get::<dyn PlaybackFallback>())
-        .and_then(|((track, user), port)| port.cached(&user, &track));
-    match found {
-        Some(found) if response.status < 400 => {
-            response.with_header("x-timbre-playback-source", found.source_label().as_bytes())
-        }
-        _ => response,
-    }
 }
 
 /// `POST /api/v1/stream/{id}/decision`.
@@ -108,27 +95,18 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
 
         let remote = EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local());
         // A remote id with a linked local file decides as that file.
-        let id = if remote {
-            crate::links::linked_local(&ctx, &id).await.unwrap_or(id)
+        let linked = if remote {
+            crate::links::linked_local(&ctx, &id).await
         } else {
-            id
+            None
         };
-        if EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local()) {
+        if remote && linked.is_none() {
             return match media.decide(&ctx, &id, ClientCapabilities::default()).await {
-                Ok(verdict) => {
-                    let mut source = profile::remote_media_source(&verdict);
-                    if let Some(snapshot) = profile::remote_snapshot(&ctx, &id).await {
-                        profile::enrich_remote_source(&mut source, &snapshot);
-                    }
-                    Ok(playback_source(
-                        &ctx,
-                        &id,
-                        json_ok(&stream_decision_wire(&source, &verdict)),
-                    ))
-                }
+                Ok(verdict) => Ok(remote_decision_response(&ctx, &id, &verdict).await),
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };
         }
+        let target_id = linked.clone().unwrap_or(id);
 
         let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
             return Ok(
@@ -137,7 +115,7 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
         };
 
         let work_ctx = ctx.clone();
-        let src_id = id.clone();
+        let src_id = target_id.clone();
         let source = match ctx
             .blocking(move || catalog.media_source(&work_ctx, &src_id))
             .await
@@ -156,8 +134,24 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
         .await;
         let caps = build_capabilities(&body, &parsed, &source, effective);
 
-        match media.decide(&ctx, &id, caps).await {
-            Ok(verdict) => Ok(json_ok(&stream_decision_wire(&source, &verdict))),
+        match media.decide(&ctx, &target_id, caps).await {
+            Ok(verdict) => {
+                let wire = if let Some(local_id) = linked {
+                    stream_decision_wire(&source, &verdict).with_resolution(
+                        false,
+                        Some("library".to_owned()),
+                        Some(local_id),
+                    )
+                } else {
+                    stream_decision_wire(&source, &verdict)
+                };
+                let mut resp =
+                    json_ok(&wire).with_header("x-timbre-is-preview", preview_header_value(false));
+                if wire.resolved_source.is_some() {
+                    resp = resp.with_header("x-timbre-playback-source", b"library");
+                }
+                Ok(resp)
+            }
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }
     })

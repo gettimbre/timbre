@@ -72,4 +72,32 @@ pub struct StreamDecisionWire {
     pub reason: Option<&'static str>,
     /// Source track stream properties.
     pub source: StreamSourceWire,
+    /// Whether the resolved playable stream is a truncated preview rather than
+    /// the full recording. Always `false` once Smart Source Resolver or
+    /// fallback substitutes a full local or cross-provider stream.
+    pub is_preview: bool,
+    /// Label of the source serving the track when substituted (`"library"` or
+    /// the fallback provider id).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_source: Option<String>,
+    /// Wire identifier of the resolved track when substituted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_id: Option<String>,
+}
+
+impl StreamDecisionWire {
+    /// Attach preview status and optional Smart Source Resolver substitution
+    /// metadata to a playback decision wire payload.
+    #[must_use]
+    pub fn with_resolution(
+        mut self,
+        is_preview: bool,
+        resolved_source: Option<String>,
+        resolved_id: Option<String>,
+    ) -> Self {
+        self.is_preview = is_preview;
+        self.resolved_source = resolved_source;
+        self.resolved_id = resolved_id;
+        self
+    }
 }

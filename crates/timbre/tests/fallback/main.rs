@@ -9,6 +9,7 @@
 
 mod auto_radio;
 mod harness;
+mod preview_flag;
 mod source_retry;
 mod unified_search;
 

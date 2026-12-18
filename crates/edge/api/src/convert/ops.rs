@@ -37,6 +37,9 @@ pub fn stream_decision_wire(
             target: None,
             reason: None,
             source: source_wire,
+            is_preview: false,
+            resolved_source: None,
+            resolved_id: None,
         },
         PlaybackDecision::Transcode {
             codec,
@@ -56,6 +59,9 @@ pub fn stream_decision_wire(
             }),
             reason: Some(transcode_reason_label(reason)),
             source: source_wire,
+            is_preview: false,
+            resolved_source: None,
+            resolved_id: None,
         },
     }
 }
