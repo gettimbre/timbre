@@ -211,8 +211,9 @@ impl CircuitBreaker {
     ) -> FailureTransition {
         let mut guard = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         if class == ProviderErrorClass::NotFound {
-            let was_probe = matches!(guard.get(provider), Some(State::HalfOpen { .. }));
-            if was_probe {
+            // An answer to a call admitted before the circuit opened is older
+            // than the failures that opened it.
+            if is_probe && matches!(guard.get(provider), Some(State::HalfOpen { .. })) {
                 guard.remove(provider);
                 return FailureTransition::ClosedOnNotFound;
             }

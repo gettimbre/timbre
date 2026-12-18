@@ -259,3 +259,25 @@ fn not_found_while_closed_does_not_reset_failure_counters() {
     assert!(matches!(opened, FailureTransition::Opened { .. }));
     assert!(cb.snapshot_at(&p, t0 + Duration::from_secs(5)).is_open);
 }
+
+#[test]
+fn late_not_found_of_a_normal_call_does_not_close_a_half_open_circuit() {
+    let cb = CircuitBreaker::default();
+    let p = pid("tidal");
+    let t0 = Instant::now();
+    let fail = |class, is_probe, at| cb.record_class_at(&p, class, String::new(), is_probe, at);
+    for _ in 0..3 {
+        let _ = fail(ProviderErrorClass::IpBlocked, false, t0);
+    }
+    let t1 = t0 + Duration::from_secs(300);
+    assert!(matches!(
+        cb.begin_call_at(&p, t1),
+        BeginOutcome::Allowed { is_probe: true }
+    ));
+    let late = fail(ProviderErrorClass::NotFound, false, t1);
+    assert!(matches!(late, FailureTransition::None));
+    assert!(
+        matches!(cb.begin_call_at(&p, t1), BeginOutcome::Rejected(_)),
+        "the probe is still the only admitted call"
+    );
+}
