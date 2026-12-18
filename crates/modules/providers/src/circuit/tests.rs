@@ -226,3 +226,36 @@ fn abandoned_half_open_probe_releases_slot_and_auth_error_maps_to_relink() {
     let bad = PluginFailure::Cancelled { stream_id: 9 };
     assert!(classify_provider_failure(&bad).is_none());
 }
+
+#[test]
+fn not_found_while_closed_does_not_reset_failure_counters() {
+    let cb = CircuitBreaker::default();
+    let p = pid("tidal");
+    let t0 = Instant::now();
+    for i in 0..4 {
+        let _ = cb.record_class_at(
+            &p,
+            ProviderErrorClass::Transient,
+            "timeout".to_owned(),
+            false,
+            t0 + Duration::from_secs(i),
+        );
+    }
+    let res = cb.record_class_at(
+        &p,
+        ProviderErrorClass::NotFound,
+        String::new(),
+        false,
+        t0 + Duration::from_secs(4),
+    );
+    assert!(matches!(res, FailureTransition::None));
+    let opened = cb.record_class_at(
+        &p,
+        ProviderErrorClass::Transient,
+        "timeout".to_owned(),
+        false,
+        t0 + Duration::from_secs(5),
+    );
+    assert!(matches!(opened, FailureTransition::Opened { .. }));
+    assert!(cb.snapshot_at(&p, t0 + Duration::from_secs(5)).is_open);
+}

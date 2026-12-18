@@ -212,12 +212,11 @@ impl CircuitBreaker {
         let mut guard = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         if class == ProviderErrorClass::NotFound {
             let was_probe = matches!(guard.get(provider), Some(State::HalfOpen { .. }));
-            guard.remove(provider);
-            return if was_probe {
-                FailureTransition::ClosedOnNotFound
-            } else {
-                FailureTransition::None
-            };
+            if was_probe {
+                guard.remove(provider);
+                return FailureTransition::ClosedOnNotFound;
+            }
+            return FailureTransition::None;
         }
         let entry = guard.entry(provider.clone()).or_default();
         apply_failure(entry, class, reason, is_probe, now)

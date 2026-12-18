@@ -12,7 +12,7 @@ use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use timbre_edge_fetch::{FetchRequest, Fetcher};
 use timbre_kernel::http::Chunks;
 use timbre_kernel::{BoxFuture, Ctx, Failure as _, log};
@@ -23,7 +23,6 @@ const MAX_PLAYLIST_DEPTH: usize = 3;
 const MAX_RECONNECTS: u32 = 5;
 const BACKOFF_BASE: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
-const SLEEP_SLICE: Duration = Duration::from_millis(25);
 
 type Body = Pin<Box<dyn Chunks + Send + Sync>>;
 
@@ -59,22 +58,18 @@ async fn race<T>(
     .await
 }
 
-/// Sleep on a blocking thread in short slices so a stop ends the wait early;
+/// Sleep asynchronously until `delay` elapses or the station is stopped;
 /// `true` when the full delay elapsed.
 async fn pause(ctx: &Ctx, live: &Arc<Live>, delay: Duration) -> bool {
-    let live = Arc::clone(live);
-    ctx.blocking(move || {
-        let start = Instant::now();
-        while start.elapsed() < delay {
-            if live.stopped() {
-                return false;
-            }
-            std::thread::sleep(SLEEP_SLICE.min(delay.saturating_sub(start.elapsed())));
+    let waiter = live.register_stop();
+    let mut sleep = pin!(ctx.sleep(delay));
+    poll_fn(|cx| {
+        if waiter.poll_stop(cx.waker()) {
+            return Poll::Ready(false);
         }
-        !live.stopped()
+        sleep.as_mut().poll(cx).map(|()| true)
     })
     .await
-    .unwrap_or(false)
 }
 
 /// Stop `live` after the configured linger unless a listener came back.

@@ -41,7 +41,38 @@ struct LiveState {
     title: Option<String>,
     waiters: Vec<Waker>,
     upstream: Option<Waker>,
+    stop_waiters: HashMap<u64, Waker>,
+    next_stop_waiter: u64,
     leaves: u64,
+}
+
+/// Registered stop-waiter slot removed automatically when the wait future ends.
+pub(crate) struct StopWaiter<'a> {
+    live: &'a Live,
+    id: u64,
+}
+
+impl StopWaiter<'_> {
+    pub(crate) fn poll_stop(&self, waker: &Waker) -> bool {
+        let mut state = lock(&self.live.state);
+        if self.live.stopped() {
+            return true;
+        }
+        let slot = state.stop_waiters.get_mut(&self.id);
+        match slot {
+            Some(existing) if existing.will_wake(waker) => {}
+            _ => {
+                state.stop_waiters.insert(self.id, waker.clone());
+            }
+        }
+        false
+    }
+}
+
+impl Drop for StopWaiter<'_> {
+    fn drop(&mut self) {
+        lock(&self.live.state).stop_waiters.remove(&self.id);
+    }
 }
 
 /// One station with a running upstream task.
@@ -75,6 +106,8 @@ impl Live {
                 title: None,
                 waiters: Vec::new(),
                 upstream: None,
+                stop_waiters: HashMap::new(),
+                next_stop_waiter: 0,
                 leaves: 0,
             }),
         }
@@ -102,13 +135,26 @@ impl Live {
         self.stop.load(Ordering::Acquire)
     }
 
-    /// Ask the upstream task to stop and wake it.
+    /// Ask the upstream task and any lingering stop waiters to stop and wake them.
     pub(crate) fn request_stop(&self) {
         self.stop.store(true, Ordering::Release);
-        let waker = lock(&self.state).upstream.take();
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        let wakers = {
+            let mut state = lock(&self.state);
+            let mut wakers = Vec::with_capacity(state.stop_waiters.len() + 1);
+            wakers.extend(state.upstream.take());
+            wakers.extend(state.stop_waiters.drain().map(|(_, w)| w));
+            wakers
+        };
+        wake_all(wakers);
+    }
+
+    /// Reserve an independent stop-waiter slot so concurrent pauses do not
+    /// overwrite the upstream task's waker.
+    pub(crate) fn register_stop(&self) -> StopWaiter<'_> {
+        let mut state = lock(&self.state);
+        let id = state.next_stop_waiter;
+        state.next_stop_waiter += 1;
+        StopWaiter { live: self, id }
     }
 
     /// Whether a stop was requested; otherwise remember `waker` so a later
@@ -215,7 +261,9 @@ impl Live {
             Phase::Failed(failure) => Poll::Ready(Err(failure.clone().boxed())),
             Phase::Ended => Poll::Ready(Err(RadioFailure::NotFound.boxed())),
             Phase::Connecting => {
-                state.waiters.push(cx.waker().clone());
+                if !state.waiters.iter().any(|w| w.will_wake(cx.waker())) {
+                    state.waiters.push(cx.waker().clone());
+                }
                 Poll::Pending
             }
         }
@@ -309,5 +357,38 @@ impl Drop for Listener {
         if remaining == 0 && !self.live.stopped() {
             crate::upstream::schedule_linger(&self.ctx, &self.hub, &self.live, leaves);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Wake;
+
+    struct CountingWake(AtomicUsize);
+
+    impl Wake for CountingWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn poll_ready_deduplicates_wakers_and_stop_waiter_cleans_up() {
+        let live = Live::new("s", "https://example.invalid/s");
+        let hits = Arc::new(CountingWake(AtomicUsize::new(0)));
+        let w = Waker::from(Arc::clone(&hits));
+        let cx = Context::from_waker(&w);
+        assert!(matches!(live.poll_ready(&cx), Poll::Pending));
+        assert!(matches!(live.poll_ready(&cx), Poll::Pending));
+        assert_eq!(lock(&live.state).waiters.len(), 1);
+        let reg = live.register_stop();
+        assert!(!reg.poll_stop(&w));
+        assert_eq!(lock(&live.state).stop_waiters.len(), 1);
+        drop(reg);
+        assert_eq!(lock(&live.state).stop_waiters.len(), 0);
+        live.set_live("audio/mpeg");
+        assert_eq!(hits.0.load(Ordering::Relaxed), 1);
     }
 }

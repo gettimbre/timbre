@@ -30,7 +30,7 @@ use rustls_pki_types::ServerName;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use timbre_kernel::Fallible;
 use timbre_kernel::media::ByteSpan;
@@ -40,9 +40,14 @@ use tokio::time::{Instant, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-/// Build the shared `tokio-rustls` client connector using `webpki-roots` and
-/// the `aws-lc-rs` crypto provider.
+static TLS_CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
+
+/// Return the shared `tokio-rustls` client connector using `webpki-roots` and
+/// the `aws-lc-rs` crypto provider, built once per process.
 pub(crate) fn build_tls_connector() -> Fallible<TlsConnector> {
+    if let Some(connector) = TLS_CONNECTOR.get() {
+        return Ok(connector.clone());
+    }
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let provider = Arc::new(aws_lc_rs::default_provider());
@@ -58,7 +63,8 @@ pub(crate) fn build_tls_connector() -> Fallible<TlsConnector> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(TlsConnector::from(Arc::new(config)))
+    let connector = TlsConnector::from(Arc::new(config));
+    Ok(TLS_CONNECTOR.get_or_init(|| connector).clone())
 }
 
 enum TransportStream {
