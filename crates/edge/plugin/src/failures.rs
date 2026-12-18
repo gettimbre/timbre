@@ -320,6 +320,38 @@ impl Failure for PluginFailure {
             Self::RpcError { .. } => "The music provider returned an error.",
         }
     }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::ChecksumMismatch { .. } | Self::InvalidConfig { .. } => {
+                Some("plugin_integrity_error")
+            }
+            Self::ProtocolError { .. }
+            | Self::SpawnFailed { .. }
+            | Self::HandshakeFailed { .. }
+            | Self::IoError { .. } => Some("plugin_transport_error"),
+            Self::Timeout { .. } => Some("timeout"),
+            Self::Cancelled { .. } => Some("cancelled"),
+            Self::Busy { .. } => Some("provider_busy"),
+            Self::Unavailable { .. } => Some("provider_unavailable"),
+            Self::Failed { .. } => Some("provider_failed"),
+            Self::RpcError { remote_code, .. } if remote_code == "not_found" => Some("not_found"),
+            Self::RpcError { remote_code, .. } if is_pending(remote_code) => Some("auth_pending"),
+            Self::RpcError { remote_code, .. } if is_slow_down(remote_code) => {
+                Some("auth_slow_down")
+            }
+            Self::RpcError { status: 401, .. } => Some("relink_required"),
+            Self::RpcError { status: 429, .. } => Some("rate_limited"),
+            Self::RpcError {
+                status: 403 | 451, ..
+            } => Some("access_denied"),
+            Self::RpcError {
+                status: 404 | 410, ..
+            } => Some("not_found"),
+            Self::RpcError { status, .. } if *status >= 500 => Some("upstream_error"),
+            Self::RpcError { .. } => Some("provider_error"),
+        }
+    }
 }
 
 /// Statuses whose plugin message tells the listener what to do next (link an
@@ -350,43 +382,4 @@ fn shareable(status: u16, message: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
         && !trimmed.contains("://")
         && !trimmed.contains('{')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rpc(code: &str, status: u16) -> PluginFailure {
-        PluginFailure::RpcError {
-            remote_code: code.to_owned(),
-            status,
-            message: "waiting".to_owned(),
-            retryable: true,
-        }
-    }
-
-    #[test]
-    fn device_flow_codes_become_409_whatever_status_the_plugin_sent() {
-        for (code, expected) in [
-            ("auth_pending", AUTH_PENDING),
-            ("authorization_pending", AUTH_PENDING),
-            ("auth.slow_down", AUTH_SLOW_DOWN),
-            ("slow_down", AUTH_SLOW_DOWN),
-        ] {
-            let failure = rpc(code, 400);
-            assert_eq!(failure.code(), expected, "{code}");
-            assert_eq!(failure.status(), 409, "{code}");
-        }
-        let other = rpc("denied", 403);
-        assert_eq!(other.code(), RPC_ERROR);
-        assert_eq!(other.status(), 403);
-    }
-
-    #[test]
-    fn an_upstream_auth_rejection_asks_for_a_relink_without_answering_401() {
-        let failure = rpc("unauthorized", 401);
-        assert_eq!(failure.code(), RELINK_REQUIRED);
-        assert_eq!(failure.status(), 409);
-        assert_eq!(failure.public_message(), "waiting");
-    }
 }

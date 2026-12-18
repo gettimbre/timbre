@@ -218,3 +218,40 @@ fn bounded_deserialization_rejects_oversized_arrays_without_accepting_them() {
     assert_eq!(null_patch.add_track_ids, None);
     assert_eq!(null_patch.remove_indices, None);
 }
+
+#[test]
+fn failure_envelope_includes_structured_reason_in_body_and_header() {
+    #[derive(Debug)]
+    struct ReasonedFailure;
+    impl Failure for ReasonedFailure {
+        fn code(&self) -> FailureCode {
+            SERIALIZATION_FAILED
+        }
+        fn status(&self) -> u16 {
+            502
+        }
+        fn public_message(&self) -> &'static str {
+            "Upstream source failed."
+        }
+        fn reason(&self) -> Option<&'static str> {
+            Some("upstream_error")
+        }
+    }
+
+    let resp = from_failure(&ReasonedFailure);
+    assert_eq!(resp.status, 502);
+    assert_eq!(
+        resp.header("x-timbre-error-reason"),
+        Some(b"upstream_error".as_slice())
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(resp.body.as_bytes().expect("body")).expect("json");
+    assert_eq!(parsed["error"]["code"], SERIALIZATION_FAILED.as_str());
+    assert_eq!(parsed["error"]["reason"], "upstream_error");
+
+    let plain = json_error(400, INVALID_JSON, "Bad JSON.");
+    assert_eq!(plain.header("x-timbre-error-reason"), None);
+    let plain_parsed: serde_json::Value =
+        serde_json::from_slice(plain.body.as_bytes().expect("body")).expect("json");
+    assert!(plain_parsed["error"].get("reason").is_none());
+}

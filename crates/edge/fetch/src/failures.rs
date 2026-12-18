@@ -248,4 +248,31 @@ impl Failure for FetchFailure {
             Self::FormatChanged { .. } => "The upstream stream format changed unexpectedly.",
         }
     }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::InvalidUrl { .. } | Self::InvalidHeader { .. } => {
+                Some("invalid_upstream_request")
+            }
+            Self::SchemeForbidden { .. }
+            | Self::PortForbidden { .. }
+            | Self::HostForbidden { .. }
+            | Self::AddressForbidden { .. } => Some("destination_forbidden"),
+            Self::DnsFailed { .. } => Some("dns_failed"),
+            Self::ConnectFailed { .. } => Some("connect_failed"),
+            Self::TlsFailed { .. } => Some("tls_failed"),
+            Self::Timeout { .. } => Some("timeout"),
+            Self::TooManyRedirects { .. }
+            | Self::ResponseTooLarge { .. }
+            | Self::UpstreamError { .. } => Some("upstream_error"),
+            Self::PlaylistInvalid { .. }
+            | Self::MasterPlaylistUnsupported
+            | Self::LivePlaylistUnsupported => Some("playlist_unsupported"),
+            Self::DrmEncrypted { .. } => Some("drm"),
+            Self::ProxyAuthFailed | Self::ProxyFailed { .. } => Some("proxy_failed"),
+            Self::UnsupportedContainer { .. } => Some("unsupported_container"),
+            Self::UnsupportedCodec { .. } => Some("unsupported_codec"),
+            Self::FormatChanged { .. } => Some("format_changed"),
+        }
+    }
 }

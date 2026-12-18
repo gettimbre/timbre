@@ -9,22 +9,20 @@
 mod cache_db;
 pub(crate) mod latin;
 pub(crate) mod matching;
+mod policy;
 pub(crate) mod priority;
 mod race;
 mod resolve;
 
-use crate::failures::{TRACK_UNAVAILABLE, UNAVAILABLE, UPSTREAM_ERROR};
 use crate::flight::SingleFlight;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use timbre_edge_fetch::failures as fetch;
-use timbre_edge_plugin::failures as plugin;
 use timbre_kernel::entity::{EntityRef, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::{PlaybackFallback, ResolvedFallback};
-use timbre_kernel::{BoxFuture, Ctx, Failure, FailureCode, Fallible};
+use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible};
 
 /// How long a found fallback or upgrade is reused.
 const FOUND_TTL: Duration = Duration::from_mins(30);
@@ -33,26 +31,6 @@ const MISS_TTL: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 4_096;
 /// How long preview-only refusals of one account are remembered.
 const REFUSED_TTL: Duration = Duration::from_mins(10);
-
-/// Failures of a track's own source, raised before audio is sent, that a
-/// copy from elsewhere can answer.
-const FALLBACK_CODES: &[FailureCode] = &[
-    TRACK_UNAVAILABLE,
-    UNAVAILABLE,
-    UPSTREAM_ERROR,
-    plugin::UNAVAILABLE,
-    plugin::FAILED,
-    plugin::TIMEOUT,
-    plugin::IO_ERROR,
-    fetch::CONNECT_FAILED,
-    fetch::DNS_FAILED,
-    fetch::TLS_FAILED,
-    fetch::TIMEOUT,
-    fetch::UPSTREAM_ERROR,
-    fetch::DRM_ENCRYPTED,
-    fetch::UNSUPPORTED_CONTAINER,
-    fetch::UNSUPPORTED_CODEC,
-];
 
 type Key = (UserName, EntityRef);
 
@@ -260,13 +238,7 @@ fn smart_enabled(core: &ProvidersCore) -> bool {
 
 impl PlaybackFallback for ProvidersService {
     fn applies_to(&self, failure: &dyn Failure) -> bool {
-        if !enabled(&self.core) {
-            return false;
-        }
-        let code = failure.code();
-        // Unknown plugin errors on `locate` arrive as `502`; the rest of
-        // `rpc_error` is the caller's fault.
-        FALLBACK_CODES.contains(&code) || (code == plugin::RPC_ERROR && failure.status() >= 500)
+        enabled(&self.core) && policy::applies_to(failure)
     }
 
     fn cached(&self, user: &UserName, track: &EntityRef) -> Option<ResolvedFallback> {

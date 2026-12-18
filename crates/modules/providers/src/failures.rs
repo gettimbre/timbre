@@ -184,4 +184,26 @@ impl Failure for ProvidersFailure {
             Self::Internal(_) => "Provider request failed unexpectedly.",
         }
     }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::TrackUnavailable { reason } => Some(reason.as_str()),
+            Self::UnknownProvider(_) => Some("unknown_provider"),
+            Self::Unavailable(_) => Some("provider_unavailable"),
+            Self::RelinkRequired(_) => Some("relink_required"),
+            Self::VaultUnavailable(_) => Some("vault_unavailable"),
+            Self::NotFound(_) => Some("not_found"),
+            Self::NotSupported(_) => Some("not_supported"),
+            Self::Busy => Some("provider_busy"),
+            Self::ArtFetchFailed(_) => Some("art_fetch_failed"),
+            Self::FormatChanged(_) => Some("format_changed"),
+            Self::UpstreamError(_) => Some("upstream_error"),
+            Self::NotConfigured
+            | Self::InvalidConfig(_)
+            | Self::VaultIo(_)
+            | Self::BadRequest(_)
+            | Self::Forbidden
+            | Self::Internal(_) => None,
+        }
+    }
 }

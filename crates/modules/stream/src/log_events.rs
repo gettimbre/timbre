@@ -24,3 +24,5 @@ pub const LOCAL_LINK_FAILED: LogEvent = LogEvent::new("stream.local_link_failed"
 /// A remote track that its own source could not play is served from a
 /// fallback (`source_provider`, `resolved_source`, `match_method`, `elapsed_ms`).
 pub const FALLBACK_RESOLVED: LogEvent = LogEvent::new("stream.fallback_resolved");
+/// A remote track failed to open or probe and could not be recovered by fallback.
+pub const SOURCE_FAILED: LogEvent = LogEvent::new("stream.source_failed");

@@ -5,15 +5,17 @@ mod cache;
 mod hls;
 mod http;
 mod range_util;
+mod retry;
 
 pub(crate) use cache::LocatorCache;
 
-use crate::failures::ProvidersFailure;
+use crate::failures::{ProvidersFailure, TRACK_UNAVAILABLE};
 use crate::permits::PermitChunks;
 use crate::service::ProvidersCore;
 use cache::ResolvedHttpMeta;
 use hls::open_hls;
 use http::{HttpByteSource, build_http_source_meta, resolve_http_meta};
+use retry::{TRANSIENT_RETRY_DELAY, is_transient_failure, note_locate_retry};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +44,7 @@ pub(crate) async fn probe_head(
     track: &EntityRef,
     accept: &[FormatPref],
 ) -> Fallible<StreamHead> {
-    let (outcome, cached_http) = locate_cached(core, ctx, user, track, accept).await?;
+    let (outcome, cached_http, from_cache) = locate_cached(core, ctx, user, track, accept).await?;
     match outcome {
         LocateOutcome::Proxied(p) => Ok(StreamHead::Bytes(build_source_meta(track, &p))),
         LocateOutcome::Timed(t) => Ok(StreamHead::Timed {
@@ -54,7 +56,15 @@ pub(crate) async fn probe_head(
         }),
         LocateOutcome::Http(h) => {
             let (resolved_loc, resolved_meta) =
-                resolve_http_meta(core, ctx, user, track, accept, cached_http, &h).await?;
+                match resolve_http_meta(core, ctx, user, track, accept, cached_http, &h).await {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        if from_cache && err.code() != TRACK_UNAVAILABLE {
+                            core.locators.invalidate_track(user, track);
+                        }
+                        return Err(err);
+                    }
+                };
             Ok(StreamHead::Bytes(build_http_source_meta(
                 track,
                 &resolved_loc,
@@ -84,31 +94,34 @@ pub(crate) async fn open_track(
     accept: &[FormatPref],
     offset: Duration,
 ) -> Fallible<Opened> {
-    let (outcome, cached_http) = locate_cached(core, ctx, user, &track, accept).await?;
-    match outcome {
+    let (outcome, cached_http, from_cache) = locate_cached(core, ctx, user, &track, accept).await?;
+    let opened = match outcome {
         LocateOutcome::Proxied(proxied) => {
             let meta = build_source_meta(&track, &proxied);
             let source = PluginByteSource {
                 core: Arc::clone(core),
                 user: user.clone(),
-                track,
+                track: track.clone(),
                 meta,
             };
             Ok(Opened::Bytes(Box::new(source)))
         }
         LocateOutcome::Timed(timed) => open_timed(core, ctx, user, &track, timed, offset).await,
         LocateOutcome::Http(http_loc) => {
-            let (resolved_loc, resolved_meta) =
-                resolve_http_meta(core, ctx, user, &track, accept, cached_http, &http_loc).await?;
-            let source = HttpByteSource::new(
-                Arc::clone(core),
-                user.clone(),
-                track,
-                accept.to_vec(),
-                resolved_loc,
-                resolved_meta,
-            );
-            Ok(Opened::Bytes(Box::new(source)))
+            match resolve_http_meta(core, ctx, user, &track, accept, cached_http, &http_loc).await {
+                Ok((resolved_loc, resolved_meta)) => {
+                    let source = HttpByteSource::new(
+                        Arc::clone(core),
+                        user.clone(),
+                        track.clone(),
+                        accept.to_vec(),
+                        resolved_loc,
+                        resolved_meta,
+                    );
+                    Ok(Opened::Bytes(Box::new(source)))
+                }
+                Err(err) => Err(err),
+            }
         }
         LocateOutcome::Hls(hls_loc) => {
             open_hls(core, ctx, user, &track, accept, hls_loc, offset).await
@@ -117,7 +130,14 @@ pub(crate) async fn open_track(
         LocateOutcome::Unavailable(reason) => {
             Err(ProvidersFailure::TrackUnavailable { reason }.boxed())
         }
+    };
+    if let Err(err) = &opened
+        && from_cache
+        && err.code() != TRACK_UNAVAILABLE
+    {
+        core.locators.invalidate_track(user, &track);
     }
+    opened
 }
 
 async fn locate_cached(
@@ -126,16 +146,17 @@ async fn locate_cached(
     user: &UserName,
     track: &EntityRef,
     accept: &[FormatPref],
-) -> Fallible<(LocateOutcome, Option<ResolvedHttpMeta>)> {
-    let located = match core.locators.get(user, track) {
-        Some(hit) => hit,
+) -> Fallible<(LocateOutcome, Option<ResolvedHttpMeta>, bool)> {
+    let (outcome, cached_http, from_cache) = match core.locators.get(user, track) {
+        Some((outcome, cached_http)) => (outcome, cached_http, true),
         None => (
             locate_fresh(core, ctx, user, track, accept, None).await?,
             None,
+            false,
         ),
     };
     if let Some(provider) = track.source.provider() {
-        match &located.0 {
+        match &outcome {
             LocateOutcome::Unavailable(UnavailableReason::PreviewOnly) => {
                 core.fallbacks.note_refusal(user, track);
             }
@@ -143,7 +164,7 @@ async fn locate_cached(
             _ => core.fallbacks.clear_refusal(user, provider),
         }
     }
-    Ok(located)
+    Ok((outcome, cached_http, from_cache))
 }
 
 pub(super) async fn locate_fresh(
@@ -159,13 +180,33 @@ pub(super) async fn locate_fresh(
             ProvidersFailure::BadRequest("Expected a remote track entity reference.").boxed(),
         );
     };
-    let client = core.supervisor.client(provider)?;
     let account = core.require_account_if_needed(ctx, user, provider).await?;
-    let outcome = client
-        .locate_variant(account, track, accept, variant, LOCATE_TIMEOUT)
-        .await?;
-    core.locators.put(user, track, outcome.clone());
-    Ok(outcome)
+    for attempt in 0_u8..2 {
+        let client = match core.supervisor.client(provider) {
+            Ok(client) => client,
+            Err(err) if attempt == 0 && is_transient_failure(&*err) => {
+                note_locate_retry(ctx, provider.as_str(), track, &*err);
+                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        match client
+            .locate_variant(account.clone(), track, accept, variant, LOCATE_TIMEOUT)
+            .await
+        {
+            Ok(outcome) => {
+                core.locators.put(user, track, outcome.clone());
+                return Ok(outcome);
+            }
+            Err(err) if attempt == 0 && is_transient_failure(&*err) => {
+                note_locate_retry(ctx, provider.as_str(), track, &*err);
+                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(ProvidersFailure::UpstreamError("exhausted locate retries".to_owned()).boxed())
 }
 
 async fn open_timed(
@@ -185,9 +226,21 @@ async fn open_timed(
     let account = core.require_account_if_needed(ctx, user, provider).await?;
     let permit = core.permits()?.try_acquire(user, provider)?;
     let offset_ms = u64::try_from(offset.as_millis()).unwrap_or(u64::MAX);
-    let (header, stream) = client
-        .timed_stream(account, track, offset_ms, STREAM_OPEN_TIMEOUT)
-        .await?;
+    let (header, stream) = match client
+        .timed_stream(account.clone(), track, offset_ms, STREAM_OPEN_TIMEOUT)
+        .await
+    {
+        Ok(opened) => opened,
+        Err(err) if is_transient_failure(&*err) => {
+            note_locate_retry(ctx, provider.as_str(), track, &*err);
+            ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+            let retry_client = core.supervisor.client(provider)?;
+            retry_client
+                .timed_stream(account, track, offset_ms, STREAM_OPEN_TIMEOUT)
+                .await?
+        }
+        Err(err) => return Err(err),
+    };
     let body: Pin<Box<dyn Chunks + Send + Sync>> = Box::pin(PermitChunks::new(stream, permit));
     Ok(Opened::Timed(TimedStream {
         mime: header.mime.unwrap_or(located.mime),
@@ -237,16 +290,35 @@ impl ByteSource for PluginByteSource {
                 .require_account_if_needed(&ctx, &user, provider)
                 .await?;
             let permit = core.permits()?.try_acquire(&user, provider)?;
-            let stream = client
+            let stream = match client
                 .read_stream(
-                    account,
+                    account.clone(),
                     &track,
                     span.start(),
                     span.len(),
                     Some(&format_id),
                     STREAM_OPEN_TIMEOUT,
                 )
-                .await?;
+                .await
+            {
+                Ok(stream) => stream,
+                Err(err) if is_transient_failure(&*err) => {
+                    note_locate_retry(&ctx, provider.as_str(), &track, &*err);
+                    ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                    let retry_client = core.supervisor.client(provider)?;
+                    retry_client
+                        .read_stream(
+                            account,
+                            &track,
+                            span.start(),
+                            span.len(),
+                            Some(&format_id),
+                            STREAM_OPEN_TIMEOUT,
+                        )
+                        .await?
+                }
+                Err(err) => return Err(err),
+            };
             let chunks: Pin<Box<dyn Chunks + Send + Sync>> =
                 Box::pin(PermitChunks::new(stream, permit));
             Ok(chunks)

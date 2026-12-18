@@ -9,6 +9,7 @@
 
 mod auto_radio;
 mod harness;
+mod source_retry;
 mod unified_search;
 
 use harness::{Extra, Stack, drain, fixture_pattern_byte, header};

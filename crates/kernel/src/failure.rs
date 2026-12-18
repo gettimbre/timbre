@@ -54,6 +54,11 @@ pub trait Failure: std::fmt::Debug + Send + Sync + 'static {
     fn status(&self) -> u16;
     /// A message safe to show users.
     fn public_message(&self) -> &str;
+    /// Optional stable machine-readable sub-reason refining [`Self::code`]
+    /// (for example `"timeout"`, `"upstream_error"`, `"geo"`, or `"preview_only"`).
+    fn reason(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// The result type used at every module boundary. Errors are boxed explicitly

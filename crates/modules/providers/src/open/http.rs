@@ -6,6 +6,7 @@ use super::cache::ResolvedHttpMeta;
 use super::range_util::{
     CappedChunks, parse_content_range, parse_probe_total_size, parse_unsatisfiable_total,
 };
+use super::retry::{TRANSIENT_RETRY_DELAY, is_transient_failure, is_transient_http_status};
 use super::{build_source_meta_parts, locate_fresh};
 use crate::config::StreamFetchPolicyOverride;
 use crate::failures::ProvidersFailure;
@@ -81,14 +82,31 @@ pub(super) async fn resolve_http_meta(
     };
 
     let mut active = http.clone();
-    for attempt in 0_u8..2 {
+    let mut retried_transient = false;
+    let mut relocated = false;
+    for _ in 0_u8..3 {
         let req = FetchRequest::get(active.url.expose().clone())
             .with_range(probe_span)
             .with_headers(active.headers.clone());
-        let resp = fetcher.fetch(ctx, req).await?;
-        if matches!(resp.status, 401 | 403 | 410) && attempt == 0 {
+        let resp = match fetcher.fetch(ctx, req).await {
+            Ok(resp) => resp,
+            Err(err) if !retried_transient && is_transient_failure(&*err) => {
+                retried_transient = true;
+                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if matches!(resp.status, 401 | 403 | 410) && !relocated {
             drop(resp);
+            relocated = true;
             active = relocate_http(core, ctx, user, track, accept, &active, None).await?;
+            continue;
+        }
+        if is_transient_http_status(resp.status) && !retried_transient {
+            drop(resp);
+            retried_transient = true;
+            ctx.sleep(TRANSIENT_RETRY_DELAY).await;
             continue;
         }
         let etag = resp.header("etag").map(str::to_owned);
@@ -185,7 +203,9 @@ impl ByteSource for HttpByteSource {
             let permit = core.permits()?.try_acquire(&user, provider)?;
             let fetcher = Fetcher::new(build_stream_fetch_policy(&core, &ctx, provider))?;
 
-            for attempt in 0_u8..2 {
+            let mut retried_transient = false;
+            let mut relocated = false;
+            for _ in 0_u8..3 {
                 let (located, pinned_etag) = {
                     let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
                     (guard.located.clone(), guard.etag.clone())
@@ -196,10 +216,19 @@ impl ByteSource for HttpByteSource {
                 if let Some(etag) = pinned_etag.as_deref() {
                     req = req.with_if_range(etag);
                 }
-                let resp = fetcher.fetch(&ctx, req).await?;
+                let resp = match fetcher.fetch(&ctx, req).await {
+                    Ok(resp) => resp,
+                    Err(err) if !retried_transient && is_transient_failure(&*err) => {
+                        retried_transient = true;
+                        ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
 
-                if matches!(resp.status, 401 | 403 | 410) && attempt == 0 {
+                if matches!(resp.status, 401 | 403 | 410) && !relocated {
                     drop(resp);
+                    relocated = true;
                     let fresh = relocate_http(
                         &core,
                         &ctx,
@@ -212,6 +241,12 @@ impl ByteSource for HttpByteSource {
                     .await?;
                     let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.located = fresh;
+                    continue;
+                }
+                if is_transient_http_status(resp.status) && !retried_transient {
+                    drop(resp);
+                    retried_transient = true;
+                    ctx.sleep(TRANSIENT_RETRY_DELAY).await;
                     continue;
                 }
 

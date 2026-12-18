@@ -7,6 +7,8 @@
 pub mod checksum;
 pub mod credit;
 pub mod failures;
+#[cfg(test)]
+mod failures_tests;
 pub mod frame;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;

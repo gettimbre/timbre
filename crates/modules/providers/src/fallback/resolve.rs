@@ -21,8 +21,9 @@ use timbre_kernel::providers::{
 use timbre_kernel::{Ctx, Failure, Fallible, log};
 
 const SEARCH_LIMIT: usize = 10;
-/// One slow provider must not hold playback for long.
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(4);
+/// One slow provider must not hold playback for long while still letting
+/// anonymous sources warm up on cold fallback searches.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
 /// Tighter budget when proactively checking a higher-priority lossless source.
 const PREFERRED_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Best-scored candidates of one provider whose stream is probed.

@@ -170,7 +170,16 @@ impl FixtureProvider {
         }
         catalog::append_log("TIMBRE_FIXTURE_SEARCH_LOG", "search");
         let listed: &[&str] = if catalog::alt_preview().is_some() {
-            &["alt1", "alt2", "alt3", "t1", "t2", "drm1", "al1"]
+            &[
+                "alt1",
+                "alt2",
+                "alt3",
+                "alt_broken1",
+                "t1",
+                "t2",
+                "drm1",
+                "al1",
+            ]
         } else {
             &["t1", "t2", "drm1", "al1"]
         };
@@ -222,7 +231,10 @@ impl FixtureProvider {
         if native == "arc1" {
             return Ok(read_archive_audio(params));
         }
-        if !matches!(native, "t1" | "crash_mid" | "alt1" | "alt2" | "alt3") {
+        if !matches!(
+            native,
+            "t1" | "crash_mid" | "alt1" | "alt2" | "alt3" | "flaky1" | "alt_broken1"
+        ) {
             return Err(PluginError::not_found(format!(
                 "unsupported read: {native}"
             )));

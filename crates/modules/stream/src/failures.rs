@@ -100,4 +100,20 @@ impl Failure for StreamFailure {
             Self::InvalidTrack => "Invalid track identifier.",
         }
     }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::ClientDrm => Some("client_drm"),
+            Self::Overloaded => Some("overloaded"),
+            Self::Truncated => Some("stream_truncated"),
+            Self::Io(_) => Some("io_error"),
+            Self::ProvidersUnavailable => Some("providers_unavailable"),
+            Self::RemoteTranscodeUnsupported => Some("remote_transcode_unsupported"),
+            Self::NotConfigured
+            | Self::InvalidConfig
+            | Self::CatalogUnavailable
+            | Self::Unauthenticated
+            | Self::InvalidTrack => None,
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! Static deterministic catalog items and locator responses for `provider-fixture`.
 
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use timbre_provider_sdk::PluginError;
 
@@ -14,6 +14,7 @@ pub(crate) const DEFAULT_TIMED_BYTES: u64 = 65_536;
 pub(crate) const DEFAULT_CRASH_OFFSET: u64 = 32_768;
 
 static LOCATE_GEN: AtomicU64 = AtomicU64::new(0);
+static FLAKY_FAILED_ONCE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn strip_prefix(raw: &str) -> &str {
     raw.strip_prefix("fixture~").unwrap_or(raw)
@@ -146,6 +147,20 @@ fn base_item(native: &str) -> Option<Value> {
             "bytes",
         )),
         "preview2" | "alt2" | "preview3" | "alt3" => more_previews(native),
+        "flaky1" => {
+            let mut item = track_item("flaky1", "Fixture Flaky Track", 180_000, 13, "bytes");
+            if let Some(map) = item.as_object_mut() {
+                map.insert("isrc".to_owned(), json!("USFXT2600013"));
+            }
+            Some(item)
+        }
+        "broken1" | "alt_broken1" => {
+            let mut item = track_item(native, "Fixture Broken Source Track", 205_000, 14, "bytes");
+            if let Some(map) = item.as_object_mut() {
+                map.insert("isrc".to_owned(), json!("USFXT2600014"));
+            }
+            Some(item)
+        }
         "geo1" => Some(track_item(
             "geo1",
             "Fixture Geo Blocked Track",
@@ -202,21 +217,30 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
     append_log("TIMBRE_FIXTURE_LOCATE_LOG", strip_prefix(raw));
 
     match strip_prefix(raw) {
-        "alt1" | "alt2" | "alt3" if alt_preview() != Some(true) => {
+        "alt1" | "alt2" | "alt3" | "alt_broken1" if alt_preview() != Some(true) => Err(
+            PluginError::new("unavailable.preview_only", "track is preview only", false)
+                .with_status(409),
+        ),
+        "flaky1" if !FLAKY_FAILED_ONCE.swap(true, Ordering::SeqCst) => {
             Err(
-                PluginError::new("unavailable.preview_only", "track is preview only", false)
-                    .with_status(409),
+                PluginError::new("upstream.error", "temporary gateway error", true)
+                    .with_status(502),
             )
         }
-        "t1" | "t3" | "crash_mid" | "alt1" | "alt2" | "alt3" => Ok(json!({
-            "proxied": {
-                "size": FIXTURE_TRACK_SIZE,
-                "format": "ogg_vorbis_320",
-                "mime": "audio/ogg",
-                "container": "ogg",
-                "codec": "vorbis"
-            }
-        })),
+        "broken1" => {
+            Err(PluginError::new("upstream.error", "source failed", true).with_status(502))
+        }
+        "t1" | "t3" | "crash_mid" | "alt1" | "alt2" | "alt3" | "flaky1" | "alt_broken1" => {
+            Ok(json!({
+                "proxied": {
+                    "size": FIXTURE_TRACK_SIZE,
+                    "format": "ogg_vorbis_320",
+                    "mime": "audio/ogg",
+                    "container": "ogg",
+                    "codec": "vorbis"
+                }
+            }))
+        }
         "arc1" => Ok(json!({
             "proxied": {
                 "size": ARCHIVE_AUDIO.len(),

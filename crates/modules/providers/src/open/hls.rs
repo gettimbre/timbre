@@ -3,6 +3,7 @@
 
 use super::http::build_stream_fetch_policy;
 use super::locate_fresh;
+use super::retry::{TRANSIENT_RETRY_DELAY, is_transient_failure, is_transient_http_status};
 use crate::failures::ProvidersFailure;
 use crate::log_events;
 use crate::permits::PermitBoxChunks;
@@ -94,11 +95,22 @@ async fn fetch_and_parse_manifest(
     initial: LocateHls,
 ) -> Fallible<(LocateHls, HlsPlaylist)> {
     let mut active = initial;
-    for attempt in 0_u8..2 {
+    let mut retried_transient = false;
+    let mut relocated = false;
+    for _ in 0_u8..3 {
         let req = FetchRequest::get(active.manifest_url.expose().clone())
             .with_headers(active.headers.clone());
-        let resp = fetcher.fetch_bytes(ctx, req).await?;
-        if matches!(resp.status, 401 | 403 | 410) && attempt == 0 {
+        let resp = match fetcher.fetch_bytes(ctx, req).await {
+            Ok(resp) => resp,
+            Err(err) if !retried_transient && is_transient_failure(&*err) => {
+                retried_transient = true;
+                ctx.sleep(TRANSIENT_RETRY_DELAY).await;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if matches!(resp.status, 401 | 403 | 410) && !relocated {
+            relocated = true;
             active = relocate_hls(
                 core,
                 ctx,
@@ -109,6 +121,11 @@ async fn fetch_and_parse_manifest(
                 active.variant.as_deref(),
             )
             .await?;
+            continue;
+        }
+        if is_transient_http_status(resp.status) && !retried_transient {
+            retried_transient = true;
+            ctx.sleep(TRANSIENT_RETRY_DELAY).await;
             continue;
         }
         if !(200..300).contains(&resp.status) {

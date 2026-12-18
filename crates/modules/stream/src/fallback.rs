@@ -7,7 +7,7 @@
 //! read the same bytes.
 
 use crate::failures::StreamFailure;
-use crate::log_events::FALLBACK_RESOLVED;
+use crate::log_events::{FALLBACK_RESOLVED, SOURCE_FAILED};
 use crate::permits::PermitPool;
 use crate::{open_local, remote, require_catalog};
 use std::future::Future;
@@ -88,13 +88,36 @@ where
     let failure = match own.await {
         Ok(served) => return Ok(served),
         Err(failure) if fb.port.applies_to(&*failure) => failure,
-        Err(failure) => return Err(failure),
+        Err(failure) => {
+            log_source_failed(ctx, track, &*failure, false);
+            return Err(failure);
+        }
     };
     let Ok(Some(found)) = fb.port.resolve(ctx, &fb.user, track).await else {
+        log_source_failed(ctx, track, &*failure, true);
         return Err(failure);
     };
     logged(ctx, track, &found, started);
-    serve_or_forget(&fb, track, serve(found).await, Some(failure))
+    serve_or_forget(ctx, &fb, track, serve(found).await, Some(failure))
+}
+
+fn log_source_failed(
+    ctx: &Ctx,
+    track: &EntityRef,
+    failure: &dyn Failure,
+    fallback_attempted: bool,
+) {
+    log!(
+        ctx,
+        warn,
+        SOURCE_FAILED,
+        source_provider = track.source.provider().map_or("", |p| p.as_str()),
+        track = track.encode_wire().as_str(),
+        code = failure.code().as_str(),
+        reason = failure.reason().unwrap_or(""),
+        status = u64::from(failure.status()),
+        fallback_attempted = fallback_attempted,
+    );
 }
 
 fn logged(ctx: &Ctx, track: &EntityRef, found: &ResolvedFallback, started: Instant) {
@@ -110,6 +133,7 @@ fn logged(ctx: &Ctx, track: &EntityRef, found: &ResolvedFallback, started: Insta
 }
 
 fn serve_or_forget<T>(
+    ctx: &Ctx,
     fb: &Fallback,
     track: &EntityRef,
     served: Fallible<T>,
@@ -117,7 +141,9 @@ fn serve_or_forget<T>(
 ) -> Fallible<T> {
     served.map_err(|failure| {
         fb.port.forget(&fb.user, track);
-        original.unwrap_or(failure)
+        let returned = original.unwrap_or(failure);
+        log_source_failed(ctx, track, &*returned, true);
+        returned
     })
 }
 

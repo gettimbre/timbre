@@ -25,6 +25,8 @@ struct ErrorBody<'a> {
     code: &'a str,
     message: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_secs: Option<u64>,
 }
 
@@ -73,7 +75,7 @@ pub fn no_content() -> Response {
 /// Render a typed error envelope `{ "error": { "code", "message" } }`.
 #[must_use]
 pub fn json_error(status: u16, code: FailureCode, message: &str) -> Response {
-    error_response(status, code, message, None)
+    error_response(status, code, message, None, None)
 }
 
 /// [`from_failure`] for a failure the client should retry after
@@ -85,6 +87,7 @@ pub fn from_failure_retry(failure: &dyn Failure, retry_after_secs: u64) -> Respo
         failure.status(),
         failure.code(),
         failure.public_message(),
+        failure.reason(),
         Some(retry_after_secs),
     )
     .with_header("retry-after", retry_after_secs.to_string().as_bytes())
@@ -94,12 +97,14 @@ fn error_response(
     status: u16,
     code: FailureCode,
     message: &str,
+    reason: Option<&str>,
     retry_after_secs: Option<u64>,
 ) -> Response {
     let payload = ErrorEnvelope {
         error: ErrorBody {
             code: code.as_str(),
             message,
+            reason,
             retry_after_secs,
         },
     };
@@ -107,19 +112,28 @@ fn error_response(
         br#"{"error":{"code":"api.serialization_failed","message":"Failed to encode JSON response."}}"#
             .to_vec()
     });
-    // HEAD drops the body, so the code also travels as a header.
-    Response::new(status)
+    // HEAD drops the body, so code and reason also travel as headers.
+    let mut resp = Response::new(status)
         .with_header("content-type", CONTENT_TYPE_JSON)
         .with_header("cache-control", b"no-store")
         .with_header("x-content-type-options", b"nosniff")
-        .with_header("x-timbre-error-code", code.as_str().as_bytes())
-        .with_body(Body::Bytes(bytes))
+        .with_header("x-timbre-error-code", code.as_str().as_bytes());
+    if let Some(reason) = reason {
+        resp = resp.with_header("x-timbre-error-reason", reason.as_bytes());
+    }
+    resp.with_body(Body::Bytes(bytes))
 }
 
 /// Render any kernel [`Failure`] into the `/api/v1` JSON error envelope.
 #[must_use]
 pub fn from_failure(failure: &dyn Failure) -> Response {
-    json_error(failure.status(), failure.code(), failure.public_message())
+    error_response(
+        failure.status(),
+        failure.code(),
+        failure.public_message(),
+        failure.reason(),
+        None,
+    )
 }
 
 /// Returns `true` when `content_type` has MIME head `application/json`.
