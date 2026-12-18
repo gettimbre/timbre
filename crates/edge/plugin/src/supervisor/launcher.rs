@@ -32,7 +32,7 @@ pub struct PluginConfig {
     pub args: Vec<String>,
     /// Extra environment variables passed to the plugin process.
     pub env: Vec<(String, String)>,
-    /// Timeout for the initial `HELLO` handshake (default 5s).
+    /// Timeout for the initial `HELLO` handshake (default 15s).
     pub handshake_timeout: Duration,
     /// Interval between background `PING` probes (default 10s).
     pub ping_interval: Duration,
@@ -61,7 +61,7 @@ impl PluginConfig {
             expected_provider_id: None,
             args: Vec::new(),
             env: Vec::new(),
-            handshake_timeout: Duration::from_secs(5),
+            handshake_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(10),
             pong_timeout: Duration::from_secs(30),
             backoff_base: Duration::from_secs(1),

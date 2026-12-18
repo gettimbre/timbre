@@ -11,8 +11,10 @@
 
 mod aad;
 mod keyfile;
+mod plugin_meta;
 mod settings;
 
+pub(crate) use plugin_meta::CachedPluginMeta;
 pub(crate) use settings::StoredSettings;
 
 use crate::accounts::AccountSummary;

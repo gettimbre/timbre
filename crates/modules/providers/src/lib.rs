@@ -108,6 +108,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.migration("providers", 1, include_str!("schema.sql"))?;
     registry.migration("providers", 2, include_str!("schema_2.sql"))?;
     registry.migration("providers", 3, include_str!("schema_3.sql"))?;
+    registry.migration("providers", 4, include_str!("schema_4.sql"))?;
     registry.permission(
         MANAGE,
         "Change provider plugin settings and turn plugins on or off",

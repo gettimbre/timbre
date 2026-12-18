@@ -2,10 +2,24 @@
 
 use crate::config::PluginEntry;
 use crate::service::ProvidersCore;
+use crate::vault::{CachedPluginMeta, Vault};
 use std::sync::Arc;
 use timbre_edge_plugin::{CredentialsUpdate, PluginClient, PluginConfig, PluginSupervisor};
 use timbre_kernel::providers::is_valid_config_key;
 use timbre_kernel::{Ctx, Fallible, Secret};
+
+/// Best-effort persistence of a plugin's validated `HELLO` identity so
+/// disabled or restarting slots keep showing the real version after a restart.
+pub(super) async fn persist_meta(ctx: &Ctx, entry: &PluginEntry, meta: &CachedPluginMeta) {
+    let work_ctx = ctx.clone();
+    let prov = entry.id.clone();
+    let sha = meta.sha256.clone();
+    let name = meta.display_name.clone();
+    let ver = meta.version.clone();
+    let _ = ctx
+        .blocking(move || Vault::save_plugin_meta(&work_ctx, &prov, &sha, &name, &ver))
+        .await;
+}
 
 /// `timbre.toml` env, then stored settings over it, then the proxy. A
 /// stored key outside the `TIMBRE_*` rule never reaches the child.
@@ -93,6 +107,7 @@ mod tests {
             proxy_url: Some(Secret::new("socks5h://127.0.0.1:1080".to_owned())),
             requires_account: None,
             enabled: true,
+            version: None,
         };
         let stored = [
             (

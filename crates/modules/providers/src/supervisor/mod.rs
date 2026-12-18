@@ -8,10 +8,13 @@ use crate::config::PluginEntry;
 use crate::failures::ProvidersFailure;
 use crate::log_events;
 use crate::service::ProvidersCore;
-use crate::vault::StoredSettings;
+use crate::unified::fanout::join_all;
+use crate::vault::{CachedPluginMeta, StoredSettings, Vault};
 use slot::{ProviderSlot, audit_hello_hosts};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 use timbre_edge_plugin::{PluginClient, PluginHello};
 use timbre_kernel::entity::ProviderId;
 use timbre_kernel::providers::{ConfigChange, ProviderDescriptor, ProviderHealth};
@@ -38,6 +41,7 @@ pub(crate) struct SetupView {
 #[derive(Default)]
 pub(crate) struct SupervisorPool {
     slots: RwLock<BTreeMap<ProviderId, ProviderSlot>>,
+    boot_done: AtomicBool,
 }
 
 impl SupervisorPool {
@@ -64,6 +68,7 @@ impl SupervisorPool {
         for entry in entries {
             guard.insert(entry.id.clone(), ProviderSlot::new(entry));
         }
+        self.boot_done.store(entries.is_empty(), Ordering::Release);
     }
 
     /// Apply what operators stored before the first start.
@@ -73,24 +78,58 @@ impl SupervisorPool {
             if let Some(slot) = guard.get_mut(&provider) {
                 if let Some(enabled) = settings.enabled {
                     slot.enabled = enabled;
+                    if !enabled {
+                        slot.fallback_health = ProviderHealth::Disabled;
+                    }
                 }
                 slot.overrides = settings.values;
             }
         }
     }
 
-    /// Spawn and handshake every enabled plugin.
+    /// Populate cached `display_name` / `version` entries from SQLite before
+    /// spawning plugins so disabled or starting slots keep their real version.
+    pub(crate) fn apply_cached_meta(&self, cached: BTreeMap<ProviderId, CachedPluginMeta>) {
+        let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+        for (provider, meta) in cached {
+            if let Some(slot) = guard.get_mut(&provider) {
+                slot.cached_meta = Some(meta);
+            }
+        }
+    }
+
+    /// Wait up to `budget` for initial parallel plugin startup to finish.
+    /// Returns immediately once initial startup has completed.
+    pub(crate) async fn wait_initial_startup(&self, ctx: &Ctx, budget: Duration) {
+        if self.boot_done.load(Ordering::Acquire) || budget.is_zero() {
+            return;
+        }
+        let deadline = Instant::now() + budget;
+        while !self.boot_done.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            ctx.sleep(remaining.min(Duration::from_millis(25))).await;
+        }
+    }
+
+    /// Spawn and handshake every enabled plugin concurrently so one slow
+    /// binary never holds the rest in `Starting` state.
     pub(crate) async fn start_all(&self, core: &Arc<ProvidersCore>, ctx: &Ctx) {
         let ids: Vec<ProviderId> = self
             .slots
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, slot)| slot.enabled)
+            .map(|(id, _)| id.clone())
             .collect();
-        for id in ids {
-            self.restart(core, ctx, &id).await;
-        }
+        let starts: Vec<_> = ids.iter().map(|id| self.restart(core, ctx, id)).collect();
+        let _ = join_all(starts).await;
+        self.boot_done.store(true, Ordering::Release);
     }
 
     /// Stop `provider`'s process if one runs, then start it again with the
@@ -104,7 +143,11 @@ impl SupervisorPool {
     ) {
         let Some((generation, old, plan)) = self.write(provider, |slot| {
             slot.generation = slot.generation.wrapping_add(1);
-            slot.fallback_health = ProviderHealth::Starting;
+            slot.fallback_health = if slot.enabled {
+                ProviderHealth::Starting
+            } else {
+                ProviderHealth::Disabled
+            };
             let old = slot.client.take();
             if let Some(hello) = old.as_ref().and_then(PluginClient::hello) {
                 slot.last_hello = Some(hello);
@@ -123,10 +166,20 @@ impl SupervisorPool {
             return;
         };
         let result = spawn::spawn(core, ctx, &entry, &overrides).await;
-        if let Ok(client) = &result
+        let persisted_meta = if let Ok(client) = &result
             && let Some(hello) = client.hello()
         {
             audit_hello_hosts(ctx, &entry, &hello);
+            Some(CachedPluginMeta {
+                sha256: entry.sha256.clone(),
+                display_name: hello.display_name,
+                version: hello.plugin_version,
+            })
+        } else {
+            None
+        };
+        if let Some(meta) = &persisted_meta {
+            spawn::persist_meta(ctx, &entry, meta).await;
         }
         if let Err(err) = &result {
             log!(
@@ -145,6 +198,9 @@ impl SupervisorPool {
             match result {
                 Ok(client) => {
                     slot.last_hello = client.hello().or_else(|| slot.last_hello.take());
+                    if let Some(meta) = persisted_meta {
+                        slot.cached_meta = Some(meta);
+                    }
                     slot.client = Some(client);
                     slot.fallback_health = ProviderHealth::Ready;
                     slot.last_error = None;
@@ -297,15 +353,29 @@ pub(crate) fn supervise_job(ctx: Ctx) -> BoxFuture<Fallible> {
         let key_path = settings.key_file.clone();
         let core_boot = Arc::clone(&core);
         let work_ctx = ctx.clone();
-        let (summaries, stored) = ctx
+        match ctx
             .blocking(move || {
                 let summaries = core_boot.vault.load_boot_summaries(&work_ctx, &key_path)?;
                 let stored = core_boot.vault.load_settings(&work_ctx, &key_path)?;
-                Ok::<_, Box<dyn timbre_kernel::Failure>>((summaries, stored))
+                let meta = Vault::load_plugin_meta(&work_ctx).unwrap_or_default();
+                Ok::<_, Box<dyn timbre_kernel::Failure>>((summaries, stored, meta))
             })
-            .await??;
-        core.accounts.replace_all(summaries);
-        core.supervisor.apply_stored(stored);
+            .await
+        {
+            Ok(Ok((summaries, stored, meta))) => {
+                core.accounts.replace_all(summaries);
+                core.supervisor.apply_stored(stored);
+                core.supervisor.apply_cached_meta(meta);
+            }
+            Ok(Err(err)) | Err(err) => {
+                log!(
+                    ctx,
+                    warn,
+                    log_events::CONFIG_UNREADABLE,
+                    reason = err.code().as_str()
+                );
+            }
+        }
 
         core.supervisor.start_all(&core, &ctx).await;
         let configured = u64::try_from(core.supervisor.len()).unwrap_or(u64::MAX);

@@ -85,6 +85,11 @@ fn build(
         SetupState::Disabled
     } else if view.health == ProviderHealth::Failed || view.last_error.is_some() {
         SetupState::Error
+    } else if matches!(
+        view.health,
+        ProviderHealth::Starting | ProviderHealth::Degraded
+    ) {
+        SetupState::Starting
     } else if !missing_required.is_empty() {
         SetupState::NeedsConfig
     } else if linked {

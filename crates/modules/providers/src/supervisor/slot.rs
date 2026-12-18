@@ -3,6 +3,7 @@
 
 use crate::config::PluginEntry;
 use crate::log_events;
+use crate::vault::CachedPluginMeta;
 use timbre_edge_fetch::{host_allowed, is_valid_host_pattern};
 use timbre_edge_plugin::{PluginClient, PluginHello};
 use timbre_kernel::providers::{ProviderAuthKind, ProviderDescriptor, ProviderHealth};
@@ -18,6 +19,10 @@ pub(super) struct ProviderSlot {
     /// The last `HELLO`, kept after the process stops so a stopped or
     /// failing plugin still shows its settings.
     pub(super) last_hello: Option<PluginHello>,
+    /// Persisted `display_name` and `version` from a previous `HELLO` for the
+    /// same pinned binary digest, so disabled or starting plugins still report
+    /// their real version across restarts.
+    pub(super) cached_meta: Option<CachedPluginMeta>,
     pub(super) last_error: Option<String>,
     /// Bumped by every start or stop; a spawn that finishes after a newer
     /// one began is discarded.
@@ -29,10 +34,15 @@ impl ProviderSlot {
         Self {
             entry: entry.clone(),
             client: None,
-            fallback_health: ProviderHealth::Starting,
+            fallback_health: if entry.enabled {
+                ProviderHealth::Starting
+            } else {
+                ProviderHealth::Disabled
+            },
             enabled: entry.enabled,
             overrides: Vec::new(),
             last_hello: None,
+            cached_meta: None,
             last_error: None,
             generation: 0,
         }
@@ -74,10 +84,22 @@ impl ProviderSlot {
             desc.account_optional = !self.requires_account();
             return desc;
         }
+        let matching_cache = self
+            .cached_meta
+            .as_ref()
+            .filter(|m| m.sha256.eq_ignore_ascii_case(&self.entry.sha256));
+        let display_name = matching_cache.map_or_else(
+            || self.entry.id.as_str().to_owned(),
+            |m| m.display_name.clone(),
+        );
+        let version = matching_cache
+            .map(|m| m.version.clone())
+            .or_else(|| self.entry.version.clone())
+            .unwrap_or_default();
         ProviderDescriptor {
             id: self.entry.id.clone(),
-            display_name: self.entry.id.as_str().to_owned(),
-            version: "unknown".to_owned(),
+            display_name,
+            version,
             auth_kind: if self.requires_account() {
                 ProviderAuthKind::TokenPaste
             } else {

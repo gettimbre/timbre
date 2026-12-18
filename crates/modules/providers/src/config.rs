@@ -64,6 +64,7 @@ struct RawPluginSection {
     proxy_url: Option<String>,
     requires_account: Option<bool>,
     enabled: Option<bool>,
+    version: Option<String>,
 }
 
 /// Validated configuration for one external provider plugin.
@@ -82,6 +83,8 @@ pub(crate) struct PluginEntry {
     pub(crate) requires_account: Option<bool>,
     /// `enabled` from `timbre.toml`; a value an operator stored wins.
     pub(crate) enabled: bool,
+    /// Optional configured version hint reported before the first `HELLO`.
+    pub(crate) version: Option<String>,
 }
 
 /// Resolved runtime settings for the `providers` module.
@@ -254,6 +257,10 @@ fn parse_plugin_entry(
         }
         None => None,
     };
+    let version = entry
+        .version
+        .map(|raw| raw.trim().to_owned())
+        .filter(|v| !v.is_empty() && v.len() <= 64 && !v.chars().any(char::is_control));
     Ok(PluginEntry {
         id,
         binary: config_dir.map_or_else(
@@ -268,6 +275,7 @@ fn parse_plugin_entry(
         proxy_url,
         requires_account: entry.requires_account,
         enabled: entry.enabled.unwrap_or(true),
+        version,
     })
 }
 

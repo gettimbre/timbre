@@ -200,6 +200,8 @@ pub enum AuthHint {
 pub enum SetupState {
     /// Turned off by the operator; no process runs.
     Disabled,
+    /// Enabled plugin is spawning, handshaking, or restarting.
+    Starting,
     /// A required setting is missing.
     NeedsConfig,
     /// Running and usable; the calling user has no linked account.
@@ -215,6 +217,7 @@ impl SetupState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
+            Self::Starting => "starting",
             Self::NeedsConfig => "needs_config",
             Self::Ready => "ready",
             Self::Linked => "linked",

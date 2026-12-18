@@ -94,7 +94,7 @@ pub enum AuthHintWire {
 pub struct ProviderSetupWire {
     /// The plugin is allowed to run.
     pub enabled: bool,
-    /// `"disabled"`, `"needs_config"`, `"ready"`, `"linked"` or `"error"`.
+    /// `"disabled"`, `"starting"`, `"needs_config"`, `"ready"`, `"linked"` or `"error"`.
     pub setup_state: &'static str,
     /// Declared settings; empty until the plugin has answered once.
     pub config_fields: Vec<ConfigFieldWire>,

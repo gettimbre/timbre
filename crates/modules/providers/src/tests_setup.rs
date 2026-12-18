@@ -142,3 +142,149 @@ fn settings_are_sealed_bound_to_their_provider_and_survive_a_reload() {
         [("TIMBRE_REGION".to_owned(), "kz".to_owned())]
     );
 }
+
+fn lifecycle_entry(
+    id: &ProviderId,
+    dir: &std::path::Path,
+    sha: &str,
+    enabled: bool,
+) -> crate::config::PluginEntry {
+    crate::config::PluginEntry {
+        id: id.clone(),
+        binary: dir.join("missing-plugin"),
+        sha256: sha.to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        allowed_hosts: Vec::new(),
+        extra_hosts: Vec::new(),
+        proxy_url: None,
+        requires_account: Some(false),
+        enabled,
+        version: None,
+    }
+}
+
+fn lifecycle_kernel(dir: &TempDir) -> Arc<timbre_kernel::Kernel> {
+    let kernel = Registry::new()
+        .module("providers", crate::register)
+        .expect("register")
+        .finish_with_resources(
+            Logger::new(
+                LogFilter::parse("error").unwrap_or_default(),
+                Format::Json,
+                Box::new(timbre_kernel::testing::Shared::default()),
+                timbre_kernel::testing::fixed,
+            ),
+            Arc::new(ThreadRuntime::new()),
+            Resources::new()
+                .with(Arc::new(SharedDatabase::new(
+                    dir.path().join("timbre.db"),
+                    |_, _| Ok(()),
+                )))
+                .expect("db"),
+        );
+    kernel.check_config().expect("config");
+    kernel
+}
+
+#[test]
+fn starting_plugin_reports_starting_setup_state_and_cached_real_version_across_restarts() {
+    use crate::service::ProvidersService;
+    use timbre_kernel::identity::UserName;
+    use timbre_kernel::providers::{ProviderHealth, ProviderSetup, Providers, SetupState};
+
+    let dir = TempDir::new("lifecycle");
+    let kernel = lifecycle_kernel(&dir);
+    let ctx = Ctx::root(&kernel);
+
+    let sc = ProviderId::parse("soundcloud").expect("sc");
+    let yandex = ProviderId::parse("yandex").expect("yandex");
+    let disabled_id = ProviderId::parse("apple").expect("apple");
+    let sha = "a".repeat(64);
+    let service = ProvidersService::new();
+    service.core.supervisor.configure(&[
+        lifecycle_entry(&sc, dir.path(), &sha, true),
+        lifecycle_entry(&yandex, dir.path(), &sha, true),
+        lifecycle_entry(&disabled_id, dir.path(), &sha, false),
+    ]);
+    let alice = UserName::parse_canonical("alice").expect("alice");
+    service
+        .core
+        .accounts
+        .upsert(alice.clone(), yandex.clone(), Some("hexb1n".to_owned()));
+
+    // Before HELLO completes: enabled plugins report Starting (never Ready/Linked
+    // simultaneously) and an empty version instead of literal "unknown".
+    let statuses =
+        timbre_kernel::block_on(service.status(&ctx, &alice)).expect("provider statuses");
+    let setup = timbre_kernel::block_on(service.setup_all(&ctx)).expect("setup statuses");
+    for id in [&sc, &yandex] {
+        let st = statuses
+            .iter()
+            .find(|s| &s.descriptor.id == id)
+            .expect("status");
+        let su = setup.iter().find(|s| &s.provider == id).expect("setup");
+        assert_eq!(st.health, ProviderHealth::Starting);
+        assert_eq!(su.state, SetupState::Starting);
+        assert_ne!(st.descriptor.version, "unknown");
+        assert_eq!(st.descriptor.version, "");
+    }
+    let disabled_status = statuses
+        .iter()
+        .find(|s| s.descriptor.id == disabled_id)
+        .expect("disabled");
+    let disabled_setup = setup
+        .iter()
+        .find(|s| s.provider == disabled_id)
+        .expect("disabled setup");
+    assert_eq!(disabled_status.health, ProviderHealth::Disabled);
+    assert_eq!(disabled_setup.state, SetupState::Disabled);
+
+    // Persisted HELLO metadata restores real display_name and version for
+    // matching sha256 even while a plugin is starting or disabled.
+    Vault::save_plugin_meta(&ctx, &sc, &sha, "SoundCloud", "0.1.7").expect("save sc");
+    Vault::save_plugin_meta(&ctx, &disabled_id, &sha, "Apple Music", "0.1.6").expect("save apple");
+    Vault::save_plugin_meta(&ctx, &yandex, &"b".repeat(64), "Yandex Music", "0.1.5")
+        .expect("save stale yandex");
+    service
+        .core
+        .supervisor
+        .apply_cached_meta(Vault::load_plugin_meta(&ctx).expect("load meta"));
+
+    let after = timbre_kernel::block_on(service.status(&ctx, &alice)).expect("after");
+    let sc_st = after.iter().find(|s| s.descriptor.id == sc).expect("sc");
+    assert_eq!(sc_st.descriptor.display_name, "SoundCloud");
+    assert_eq!(sc_st.descriptor.version, "0.1.7");
+    let apple_st = after
+        .iter()
+        .find(|s| s.descriptor.id == disabled_id)
+        .expect("apple");
+    assert_eq!(apple_st.descriptor.display_name, "Apple Music");
+    assert_eq!(apple_st.descriptor.version, "0.1.6");
+    let ya_st = after
+        .iter()
+        .find(|s| s.descriptor.id == yandex)
+        .expect("yandex");
+    assert_eq!(ya_st.descriptor.version, "");
+
+    // Starting a broken binary transitions cleanly from Starting -> Failed / Error.
+    timbre_edge_runtime::TokioRuntime::block_on(
+        service.core.supervisor.start_all(&service.core, &ctx),
+    )
+    .expect("tokio runtime");
+    let failed_statuses =
+        timbre_kernel::block_on(service.status(&ctx, &alice)).expect("failed statuses");
+    let failed_setup =
+        timbre_kernel::block_on(service.setup_all(&ctx)).expect("failed setup statuses");
+    let sc_failed = failed_statuses
+        .iter()
+        .find(|s| s.descriptor.id == sc)
+        .expect("sc failed");
+    let sc_setup_failed = failed_setup
+        .iter()
+        .find(|s| s.provider == sc)
+        .expect("sc setup");
+    assert_eq!(sc_failed.health, ProviderHealth::Failed);
+    assert_eq!(sc_setup_failed.state, SetupState::Error);
+    assert!(sc_setup_failed.last_error.is_some());
+}
