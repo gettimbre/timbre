@@ -15,6 +15,7 @@ mod acme;
 mod config;
 #[cfg(any(feature = "acme", feature = "fuzzing"))]
 mod http_challenge;
+mod probe;
 mod provider;
 mod reload;
 mod store;
@@ -34,6 +35,7 @@ pub use config::{
     AcmeChallenge, DEFAULT_HSTS_VALUE, LETS_ENCRYPT_PRODUCTION, LETS_ENCRYPT_STAGING, PqKxPolicy,
     TlsConfig, TlsMinVersion, TlsMode, TlsProviderChoice,
 };
+pub use probe::{ProbeResponse, parse_http_response, probe_https};
 pub use provider::{
     SelectedProvider, graviola_cpu_supported, has_hardware_aes, is_pq_group, select_provider,
 };

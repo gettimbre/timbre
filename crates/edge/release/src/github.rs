@@ -84,12 +84,16 @@ impl Source {
 pub enum Latest {
     /// The cached `ETag` still holds: the cached version is current.
     NotModified,
-    /// The latest release and the `ETag` to send next time.
+    /// The latest release, its `ETag`, and optional release notes/timestamp.
     Found {
         /// The release version.
         version: Version,
         /// The answer's `ETag`, when the API gave one.
         etag: Option<String>,
+        /// Markdown release notes body (truncated to 8 KiB), when available.
+        release_notes: Option<String>,
+        /// RFC 3339 publish timestamp from GitHub, when available.
+        published_at: Option<String>,
     },
 }
 
@@ -160,11 +164,24 @@ impl ReleaseClient {
             .then(|| serde_json::from_slice::<serde_json::Value>(&response.bytes).ok())
             .flatten()
             .and_then(|json| {
-                json.get("tag_name")
+                let version = json
+                    .get("tag_name")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(Version::from_tag)
+                    .and_then(Version::from_tag)?;
+                let release_notes = json
+                    .get("body")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| timbre_kernel::truncate_utf8(s, 8 * 1024));
+                let published_at = json
+                    .get("published_at")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| s.len() <= 64)
+                    .map(str::to_owned);
+                Some((version, release_notes, published_at))
             });
-        if let Some(version) = parsed {
+        if let Some((version, release_notes, published_at)) = parsed {
             let etag = response
                 .header("etag")
                 .filter(|value| value.len() <= 256)
@@ -176,7 +193,12 @@ impl ReleaseClient {
                 repo = repo.slug(),
                 version = version.to_string()
             );
-            return Ok(Latest::Found { version, etag });
+            return Ok(Latest::Found {
+                version,
+                etag,
+                release_notes,
+                published_at,
+            });
         }
         log!(
             ctx,
@@ -189,6 +211,8 @@ impl ReleaseClient {
         Ok(Latest::Found {
             version,
             etag: None,
+            release_notes: None,
+            published_at: None,
         })
     }
 

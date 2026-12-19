@@ -60,9 +60,11 @@ pub(super) struct InitOptions {
 impl Default for InitOptions {
     fn default() -> Self {
         Self {
-            output: PathBuf::from("timbre.toml"),
+            output: timbre_edge_config::default_config_path(),
             music: Vec::new(),
-            data_dir: "data".to_owned(),
+            data_dir: timbre_edge_config::default_data_dir()
+                .to_string_lossy()
+                .into_owned(),
             listen: None,
             tls: InitTls::SelfSigned,
             domains: Vec::new(),
@@ -94,6 +96,10 @@ pub(crate) fn run(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
 }
 
 async fn execute(ctx: &Ctx, args: &[String]) -> Fallible {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        print_help(ctx)?;
+        return Ok(());
+    }
     let mut opts =
         if args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             render::prompt_interactive(ctx)?
@@ -151,8 +157,50 @@ async fn execute(ctx: &Ctx, args: &[String]) -> Fallible {
         opts.tls.as_str()
     ))?;
     ctx.say(format_args!(
-        "Next: timbre --config {} serve",
+        "Next: timbre --config {} serve  (or run `timbre doctor` to verify)",
         opts.output.display()
+    ))?;
+    Ok(())
+}
+
+fn print_help(ctx: &Ctx) -> Fallible {
+    ctx.say(format_args!("usage: timbre init [OPTIONS]"))?;
+    ctx.say(format_args!(
+        "  --output <path>       Config file path (default: XDG config dir)"
+    ))?;
+    ctx.say(format_args!(
+        "  --data-dir <dir>      Data directory (default: XDG data dir)"
+    ))?;
+    ctx.say(format_args!(
+        "  --music <dir>         Music library directory (repeatable)"
+    ))?;
+    ctx.say(format_args!(
+        "  --listen <addr>       Listen address (default: 127.0.0.1:4533)"
+    ))?;
+    ctx.say(format_args!(
+        "  --tls <mode>          self-signed | acme | manual | none"
+    ))?;
+    ctx.say(format_args!(
+        "  --domain <host>       ACME or self-signed hostname (repeatable)"
+    ))?;
+    ctx.say(format_args!("  --contact <email>     ACME contact email"))?;
+    ctx.say(format_args!(
+        "  --challenge <type>    tls-alpn-01 | http-01"
+    ))?;
+    ctx.say(format_args!(
+        "  --cert <path>         TLS certificate PEM (manual mode)"
+    ))?;
+    ctx.say(format_args!(
+        "  --key <path>          TLS private key PEM (manual mode)"
+    ))?;
+    ctx.say(format_args!(
+        "  --admin <user>        Create initial admin user"
+    ))?;
+    ctx.say(format_args!(
+        "  --device <label>      Issue initial device key for --admin"
+    ))?;
+    ctx.say(format_args!(
+        "  --force               Overwrite an existing config file"
     ))?;
     Ok(())
 }

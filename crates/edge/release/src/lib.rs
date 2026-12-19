@@ -16,6 +16,7 @@ mod install;
 mod owner;
 mod pins;
 mod platform;
+mod plugin_toml;
 mod repo;
 mod status;
 mod sums;
@@ -35,6 +36,10 @@ pub use github::{Latest, ReleaseClient, Source};
 pub use install::{InstallKind, Probe, running_exe};
 pub use pins::{rewrite_pins, write_atomic};
 pub use platform::{TARGET, archive_name, binary_name};
+pub use plugin_toml::{
+    SyncOutcome, discover_plugin_binaries, set_plugin_enabled_in_toml, sha256_file,
+    sync_plugins_in_toml,
+};
 pub use repo::Repo;
 pub use status::{ProvidersBlock, ServerBlock, UpdatesStatus, rfc3339};
 pub use sums::{SUMS_FILE, Sums};

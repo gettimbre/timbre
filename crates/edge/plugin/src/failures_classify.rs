@@ -86,6 +86,35 @@ pub(crate) fn is_auth_expired_rpc(remote_code: &str, message: &str) -> bool {
         && (matches_auth_expired(remote_code) || matches_auth_expired(message))
 }
 
+use crate::failures::PluginFailure;
+
+/// Safe diagnostic summary of a [`PluginFailure`] for logs and admin
+/// `last_error` fields (never includes secrets).
+pub(crate) fn diagnostic_detail(failure: &PluginFailure) -> Option<String> {
+    match failure {
+        PluginFailure::ChecksumMismatch {
+            expected, actual, ..
+        } => Some(format!("expected={expected} actual={actual}")),
+        PluginFailure::ProtocolError { detail, .. } => Some(detail.clone()),
+        PluginFailure::InvalidConfig { reason }
+        | PluginFailure::SpawnFailed { reason }
+        | PluginFailure::HandshakeFailed { reason }
+        | PluginFailure::Unavailable { reason }
+        | PluginFailure::Failed { reason }
+        | PluginFailure::IoError { reason } => Some(reason.clone()),
+        PluginFailure::Timeout { op, deadline_ms } => {
+            Some(format!("op={op} deadline_ms={deadline_ms}"))
+        }
+        PluginFailure::Busy { active, max } => Some(format!("active={active} max={max}")),
+        PluginFailure::RpcError {
+            remote_code,
+            status,
+            ..
+        } => Some(format!("remote_code={remote_code} status={status}")),
+        PluginFailure::Cancelled { .. } => None,
+    }
+}
+
 /// Whether a plugin's own error message may reach the client: an actionable
 /// status and one short line of plain text with no link, since signed CDN
 /// URLs and stack traces must never leave the server.

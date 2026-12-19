@@ -385,4 +385,8 @@ impl Failure for PluginFailure {
             Self::RpcError { .. } => Some("provider_error"),
         }
     }
+
+    fn diagnostic_detail(&self) -> Option<String> {
+        crate::failures_classify::diagnostic_detail(self)
+    }
 }

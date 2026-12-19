@@ -1,5 +1,5 @@
 //! End-to-end tests for server diagnostics:
-//! - Rolling sanitized JSON log file (`<data_dir>/logs/timbre-server.log`)
+//! - Rolling sanitized JSON log file (`<data_dir>/logs/server.log`)
 //! - Authenticated `GET /api/v1/diagnostics/bundle` with redacted ring buffer
 //! - Public, rate-limited, strictly validated `POST /api/v1/diagnostics/reports`
 
@@ -97,7 +97,7 @@ impl DiagStack {
         let runtime = TokioRuntime::current();
         let log_sink = Shared::default();
         let rolling = RollingLogFile::open(
-            data_dir.join("logs").join("timbre-server.log"),
+            data_dir.join("logs").join("server.log"),
             1024 * 1024,
             DEFAULT_LOG_MAX_FILES,
         )
@@ -282,7 +282,7 @@ fn diagnostic_bundle_requires_auth_and_returns_redacted_ring_and_rolling_file_lo
 
         // Verify the rolling server log file exists and is sanitized JSON.
         let file_text =
-            fs::read_to_string(stack.data_dir.join("logs").join("timbre-server.log")).unwrap();
+            fs::read_to_string(stack.data_dir.join("logs").join("server.log")).unwrap();
         assert!(file_text.contains("timbre.diag_test_warn"));
         for secret in ["tk_leak_999", "jwt_leak_888", "cookie_leak_777", "q_leak_666", "field_leak_555"] {
             assert!(!file_text.contains(secret), "leaked `{secret}` in rolling log file");
@@ -348,7 +348,7 @@ fn diagnostic_reports_endpoint_validates_sanitizes_persists_and_rate_limits() {
     assert!(stored_text.contains("v=1"));
     assert!(stack.kernel.flush_log());
     let file_logs =
-        fs::read_to_string(stack.data_dir.join("logs").join("timbre-server.log")).unwrap();
+        fs::read_to_string(stack.data_dir.join("logs").join("server.log")).unwrap();
     assert!(
         file_logs.contains(r#""event":"api.diagnostic_report_received""#),
         "summary log event must be written to rolling JSON log file: {file_logs}"

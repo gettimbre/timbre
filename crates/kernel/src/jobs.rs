@@ -43,7 +43,17 @@ pub async fn run_periodic(
         let worker = ctx.clone();
         ctx.blocking(move || {
             if let Err(failure) = work(&worker) {
-                crate::log!(worker, warn, failed, code = failure.code().as_str());
+                if let Some(detail) = failure.diagnostic_detail() {
+                    crate::log!(
+                        worker,
+                        warn,
+                        failed,
+                        code = failure.code().as_str(),
+                        detail = detail.as_str()
+                    );
+                } else {
+                    crate::log!(worker, warn, failed, code = failure.code().as_str());
+                }
             }
         })
         .await?;
@@ -102,13 +112,26 @@ impl JobTable {
                 crate::log!(ctx, info, JOB_STARTED, job = name.as_str());
                 match (handler)(ctx.clone()).await {
                     Ok(()) => crate::log!(ctx, info, JOB_FINISHED, job = name.as_str()),
-                    Err(failure) => crate::log!(
-                        ctx,
-                        error,
-                        JOB_FAILED,
-                        job = name.as_str(),
-                        code = failure.code().as_str()
-                    ),
+                    Err(failure) => {
+                        if let Some(detail) = failure.diagnostic_detail() {
+                            crate::log!(
+                                ctx,
+                                error,
+                                JOB_FAILED,
+                                job = name.as_str(),
+                                code = failure.code().as_str(),
+                                detail = detail.as_str()
+                            );
+                        } else {
+                            crate::log!(
+                                ctx,
+                                error,
+                                JOB_FAILED,
+                                job = name.as_str(),
+                                code = failure.code().as_str()
+                            );
+                        }
+                    }
                 }
             }));
         }

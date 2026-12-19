@@ -1,4 +1,4 @@
-//! Rolling server log file setup (`<data_dir>/logs/timbre-server.log`,
+//! Rolling server log file setup (`<data_dir>/logs/server.log`,
 //! 5 MiB x 3 generations), log filter resolution, and loaded-config auditing.
 
 use std::io::{IsTerminal, Write};
@@ -9,19 +9,34 @@ use timbre_kernel::{
     Logger, RollingLogFile, log,
 };
 
+/// File name of the rolling server log under `<data_dir>/logs/`.
+pub(crate) const SERVER_LOG_FILE: &str = "server.log";
+/// Legacy server log file name checked by `timbre logs` when `server.log` is absent.
+pub(crate) const LEGACY_SERVER_LOG_FILE: &str = "timbre-server.log";
+
 /// Build the process logger, attaching a rolling sanitized JSON log file under
-/// `<data_dir>/logs/timbre-server.log` when running `timbre serve`.
+/// `<data_dir>/logs/server.log` when running `timbre serve` (or when the logs
+/// directory already exists for maintenance commands).
+///
+/// When `json_cli` is true (`--json` on a CLI command), diagnostic logs route
+/// to stderr so stdout remains pure machine-readable JSON.
 pub(crate) fn build_logger(
     filter: LogFilter,
     data_dir: &str,
     serving: bool,
+    json_cli: bool,
 ) -> (Logger, Option<String>) {
     let (file_sink, warning) = if serving {
         open_server_log(data_dir)
     } else {
         (None, None)
     };
-    let format = if std::io::stdout().is_terminal() {
+    let primary: Box<dyn Write + Send> = if json_cli {
+        Box::new(std::io::stderr())
+    } else {
+        Box::new(std::io::stdout())
+    };
+    let format = if !json_cli && std::io::stdout().is_terminal() {
         Format::Pretty
     } else {
         Format::Json
@@ -29,19 +44,19 @@ pub(crate) fn build_logger(
     let logger = Logger::with_file_sink(
         filter,
         format,
-        Box::new(std::io::stdout()),
+        primary,
         file_sink,
         std::time::SystemTime::now,
     );
     (logger, warning)
 }
 
-/// Open `<data_dir>/logs/timbre-server.log` as a rolling log sink.
+/// Open `<data_dir>/logs/server.log` as a rolling log sink.
 ///
 /// Failures are returned as a warning message rather than aborting startup so
 /// read-only container setups keep logging to stdout.
 pub(crate) fn open_server_log(data_dir: &str) -> (Option<Box<dyn Write + Send>>, Option<String>) {
-    let path = Path::new(data_dir).join("logs").join("timbre-server.log");
+    let path = Path::new(data_dir).join("logs").join(SERVER_LOG_FILE);
     match RollingLogFile::open(&path, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOG_MAX_FILES) {
         Ok(file) => (Some(Box::new(file)), None),
         Err(error) => (None, Some(format!("{}: {error}", path.display()))),

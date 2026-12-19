@@ -12,6 +12,7 @@ const ALLOWED: &[&str] = &[
     ".githooks",
     ".gitignore",
     "AGENTS.md",
+    "CHANGELOG.md",
     "Cargo.lock",
     "Cargo.toml",
     "Dockerfile",
@@ -33,6 +34,7 @@ const ALLOWED: &[&str] = &[
     "plugin-sdk",
     "rust-toolchain.toml",
     "rustfmt.toml",
+    "scripts",
     "typos.toml",
     "xtask",
 ];

@@ -64,6 +64,11 @@ pub trait Failure: std::fmt::Debug + Send + Sync + 'static {
     fn retry_after_secs(&self) -> Option<u64> {
         None
     }
+    /// Optional operator-safe diagnostic detail for logs and admin status
+    /// views (never secrets; for example OS error text or digest mismatches).
+    fn diagnostic_detail(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The result type used at every module boundary. Errors are boxed explicitly

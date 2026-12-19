@@ -52,7 +52,7 @@ pub use rpc::{CredentialsCallback, DataStream, ErrEnvelope, PluginAccount, ReqEn
 pub use setup::{WireAuthHint, WireCaptureKind, WireConfigField, WireRequirement};
 pub use stderr::{MAX_STDERR_LINE_BYTES, STDERR_RATE_LIMIT_PER_SEC, StderrRateLimiter};
 pub use supervisor::{
-    BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginClient, PluginConfig,
-    PluginLauncher, PluginSupervisor, SpawnedPlugin, backoff_for_attempt,
+    BoxAsyncRead, BoxAsyncWrite, ChildExit, ChildHandle, CommandLauncher, PluginClient,
+    PluginConfig, PluginLauncher, PluginSupervisor, SpawnedPlugin, backoff_for_attempt,
 };
 pub use transport::{DisconnectReason, HandshakeParams, PluginTransport};

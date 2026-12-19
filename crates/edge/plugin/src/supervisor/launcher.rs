@@ -95,10 +95,54 @@ impl fmt::Debug for PluginConfig {
     }
 }
 
+/// Exit status reported when a plugin child process terminates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildExit {
+    /// Process exit code, when the process exited normally.
+    pub code: Option<i32>,
+    /// Unix terminating signal number, when killed by a signal.
+    pub signal: Option<i32>,
+}
+
+impl ChildExit {
+    fn from_status(status: std::process::ExitStatus) -> Self {
+        #[cfg(unix)]
+        let signal = {
+            use std::os::unix::process::ExitStatusExt as _;
+            status.signal()
+        };
+        #[cfg(not(unix))]
+        let signal = None;
+        Self {
+            code: status.code(),
+            signal,
+        }
+    }
+
+    /// Compact human-readable label (`code=1`, `signal=9`, or `unknown`).
+    #[must_use]
+    pub fn describe(self) -> String {
+        match (self.code, self.signal) {
+            (Some(code), _) => format!("code={code}"),
+            (None, Some(sig)) => format!("signal={sig}"),
+            (None, None) => "unknown".to_owned(),
+        }
+    }
+}
+
 /// Lifecycle handle for one running plugin child process (real OS child or test double).
 pub trait ChildHandle: Send + Sync + 'static {
     /// Forcefully terminate and reap the child process (`kill` + `wait`).
     fn kill_and_wait(self: Box<Self>) -> BoxFuture<()>;
+
+    /// Reap the child process, preserving its natural exit status when it
+    /// already exited before falling back to a forced kill.
+    fn reap(self: Box<Self>) -> BoxFuture<Option<ChildExit>> {
+        Box::pin(async move {
+            self.kill_and_wait().await;
+            None
+        })
+    }
 }
 
 /// Connected stdio pipes and process handle returned by a [`PluginLauncher`].
@@ -130,6 +174,21 @@ impl ChildHandle for OsChildHandle {
         Box::pin(async move {
             let _ = self.0.kill().await;
             let _ = self.0.wait().await;
+        })
+    }
+
+    fn reap(mut self: Box<Self>) -> BoxFuture<Option<ChildExit>> {
+        Box::pin(async move {
+            if let Ok(Some(status)) = self.0.try_wait() {
+                return Some(ChildExit::from_status(status));
+            }
+            if let Ok(Ok(status)) =
+                tokio::time::timeout(Duration::from_millis(150), self.0.wait()).await
+            {
+                return Some(ChildExit::from_status(status));
+            }
+            let _ = self.0.kill().await;
+            self.0.wait().await.ok().map(ChildExit::from_status)
         })
     }
 }

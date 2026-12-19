@@ -84,7 +84,12 @@ pub(crate) fn refresh(
     let etag = state.latest().and(state.etag.clone());
     match client.latest(ctx, repo, etag.as_deref())? {
         Latest::NotModified => state.checked_at = Some(now),
-        Latest::Found { version, etag } => state.record(repo, now, &version, etag),
+        Latest::Found {
+            version,
+            etag,
+            release_notes,
+            published_at,
+        } => state.record_with_notes(repo, now, &version, etag, release_notes, published_at),
     }
     let latest = state.latest();
     log!(

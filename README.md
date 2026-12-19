@@ -12,7 +12,7 @@ a track, and serves a native GPU desktop client over TLS 1.3 with `X25519MLKEM76
 </p>
 
 Website: [timbre.page](https://timbre.page). The current release is
-[v0.1.8](https://github.com/gettimbre/timbre/releases/tag/v0.1.8), also available as the container image
+[v0.1.12](https://github.com/gettimbre/timbre/releases/tag/v0.1.12), also available as the container image
 `ghcr.io/gettimbre/timbre`, from the [Homebrew tap](https://github.com/gettimbre/homebrew-tap) and from the
 [Scoop bucket](https://github.com/gettimbre/scoop-bucket). Interfaces may still change before 1.0.
 
@@ -185,7 +185,7 @@ without a display the client is skipped.
 
 Images for `linux/amd64` and `linux/arm64` run as UID 10001 with no shell inside. The music is mounted read-only at
 `/srv/music`; the database and keys live in the `/var/lib/timbre` volume. Each release is also tagged by its
-version, `:0.1.8` and `:v0.1.8`.
+version, `:0.1.12` and `:v0.1.12`.
 
 ```sh
 docker run -d --name timbre -p 4533:4533 \

@@ -13,8 +13,8 @@ mod loop_task;
 mod pipes;
 
 pub use launcher::{
-    BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginConfig, PluginLauncher,
-    SpawnedPlugin, backoff_for_attempt, sanitized_base_env,
+    BoxAsyncRead, BoxAsyncWrite, ChildExit, ChildHandle, CommandLauncher, PluginConfig,
+    PluginLauncher, SpawnedPlugin, backoff_for_attempt, sanitized_base_env,
 };
 
 use crate::failures::{CHECKSUM_MISMATCH, PluginFailure};
@@ -38,6 +38,7 @@ pub(super) struct SupervisorState {
     pub(super) active: RwLock<Option<Arc<PluginTransport>>>,
     pub(super) hello: RwLock<Option<PluginHello>>,
     pub(super) descriptor: RwLock<Option<ProviderDescriptor>>,
+    pub(super) last_error: RwLock<Option<String>>,
     health_tx: watch::Sender<ProviderHealth>,
     pub(super) stopped_tx: watch::Sender<bool>,
     pub(super) shutdown: Notify,
@@ -45,6 +46,13 @@ pub(super) struct SupervisorState {
 }
 
 impl SupervisorState {
+    pub(super) fn set_last_error(&self, error: Option<String>) {
+        let mut slot = self
+            .last_error
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = error;
+    }
     pub(super) fn label(&self) -> String {
         if let Some(ref hello) = *self.hello.read().unwrap_or_else(PoisonError::into_inner) {
             return hello.provider_id.clone();
@@ -136,19 +144,22 @@ impl PluginSupervisor {
                 Ok(ok) => ok,
                 Err(err) => {
                     if err.code() == CHECKSUM_MISMATCH {
+                        let detail = err.diagnostic_detail().unwrap_or_default();
                         log!(
                             ctx,
                             error,
                             EV_CHECKSUM_MISMATCH,
                             provider = label,
-                            binary = config.binary.display().to_string()
+                            binary = config.binary.display().to_string(),
+                            detail = detail.as_str()
                         );
                         log!(
                             ctx,
                             error,
                             FAILED,
                             provider = label,
-                            reason = "checksum_mismatch"
+                            reason = "checksum_mismatch",
+                            detail = detail.as_str()
                         );
                     }
                     return Err(err);
@@ -171,6 +182,7 @@ impl PluginSupervisor {
             active: RwLock::new(Some(Arc::clone(&session.transport))),
             hello: RwLock::new(Some(hello)),
             descriptor: RwLock::new(Some(descriptor)),
+            last_error: RwLock::new(None),
             health_tx,
             stopped_tx,
             shutdown: Notify::new(),
@@ -214,6 +226,15 @@ impl PluginClient {
     pub fn descriptor(&self) -> Option<ProviderDescriptor> {
         self.state
             .descriptor
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Latest supervisor crash or respawn failure detail, cleared when ready.
+    pub fn last_error(&self) -> Option<String> {
+        self.state
+            .last_error
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

@@ -2,7 +2,7 @@
 //! backoff restarts, and sliding crash-window circuit breaking.
 
 use super::SupervisorState;
-use super::launcher::{ChildHandle, PluginConfig, PluginLauncher, backoff_for_attempt};
+use super::launcher::{ChildExit, ChildHandle, PluginConfig, PluginLauncher, backoff_for_attempt};
 use crate::failures::CHECKSUM_MISMATCH;
 use crate::log_events::{
     CHECKSUM_MISMATCH as EV_CHECKSUM_MISMATCH, EXITED, FAILED, PING_TIMEOUT, READY, RESTARTING,
@@ -53,7 +53,7 @@ pub(super) async fn supervise_loop(
             *active = None;
         }
         current.transport.abort_tasks();
-        current.child.kill_and_wait().await;
+        let exit = current.child.reap().await;
 
         match ended {
             SessionEnd::Shutdown => {
@@ -61,21 +61,39 @@ pub(super) async fn supervise_loop(
                 break;
             }
             SessionEnd::PingTimeout => {
+                let exit_label = exit.map_or_else(|| "none".to_owned(), ChildExit::describe);
+                state.set_last_error(Some(format!(
+                    "plugin.timeout: ping timeout after {}ms ({exit_label})",
+                    state.config.pong_timeout.as_millis()
+                )));
                 log!(
                     state.ctx,
                     error,
                     PING_TIMEOUT,
                     provider = state.label(),
-                    timeout_ms = state.config.pong_timeout
+                    timeout_ms = state.config.pong_timeout,
+                    exit = exit_label.as_str()
                 );
             }
             SessionEnd::Disconnected(ref reason) => {
+                let (kind, detail) = describe_disconnect(reason);
+                let exit_label = exit.map_or_else(|| "none".to_owned(), ChildExit::describe);
+                if !matches!(reason, DisconnectReason::GoAway(_)) {
+                    let summary = if detail.is_empty() {
+                        format!("plugin exited ({kind}, {exit_label})")
+                    } else {
+                        format!("plugin exited ({kind}: {detail}, {exit_label})")
+                    };
+                    state.set_last_error(Some(summary));
+                }
                 log!(
                     state.ctx,
                     warn,
                     EXITED,
                     provider = state.label(),
-                    reason = format!("{reason:?}")
+                    reason = kind,
+                    detail = detail.as_str(),
+                    exit = exit_label.as_str()
                 );
             }
         }
@@ -250,13 +268,18 @@ async fn attempt_respawn(state: &SupervisorState, launcher: &dyn PluginLauncher)
             RespawnOutcome::Ready(session)
         }
         Err(err) => {
+            let detail = err
+                .diagnostic_detail()
+                .unwrap_or_else(|| err.public_message().to_owned());
             if err.code() == CHECKSUM_MISMATCH {
+                state.set_last_error(Some(format!("{}: {detail}", err.code().as_str())));
                 log!(
                     state.ctx,
                     error,
                     EV_CHECKSUM_MISMATCH,
                     provider = label,
-                    binary = state.config.binary.display().to_string()
+                    binary = state.config.binary.display().to_string(),
+                    detail = detail.as_str()
                 );
                 state.set_health(ProviderHealth::Failed);
                 log!(
@@ -264,16 +287,19 @@ async fn attempt_respawn(state: &SupervisorState, launcher: &dyn PluginLauncher)
                     error,
                     FAILED,
                     provider = label,
-                    reason = "checksum_mismatch"
+                    reason = "checksum_mismatch",
+                    detail = detail.as_str()
                 );
                 return RespawnOutcome::Halt;
             }
+            state.set_last_error(Some(format!("{}: {detail}", err.code().as_str())));
             log!(
                 state.ctx,
                 warn,
                 EXITED,
                 provider = label,
-                reason = format!("{err:?}")
+                code = err.code().as_str(),
+                detail = detail.as_str()
             );
             RespawnOutcome::Retry
         }
@@ -343,6 +369,7 @@ impl SupervisorState {
                 .unwrap_or_else(PoisonError::into_inner);
             *d = Some(descriptor);
         }
+        self.set_last_error(None);
         self.set_health(ProviderHealth::Ready);
         log!(
             self.ctx,
@@ -351,5 +378,15 @@ impl SupervisorState {
             provider = provider_id,
             version = version
         );
+    }
+}
+
+fn describe_disconnect(reason: &DisconnectReason) -> (&'static str, String) {
+    match reason {
+        DisconnectReason::Eof => ("eof", String::new()),
+        DisconnectReason::GoAway(msg) => ("goaway", msg.clone().unwrap_or_default()),
+        DisconnectReason::ProtocolViolation(v) => ("protocol_violation", v.to_string()),
+        DisconnectReason::IoError(msg) => ("io_error", msg.clone()),
+        DisconnectReason::HostShutdown => ("host_shutdown", String::new()),
     }
 }

@@ -38,11 +38,23 @@ use timbre_edge_config::{Config, ServerSection};
 use timbre_kernel::http::Method;
 use timbre_kernel::route::RouteHandler;
 use timbre_kernel::signals::Started;
-use timbre_kernel::{Ctx, Fallible, Guard, Registry, log};
+use timbre_kernel::{Ctx, Fallible, Guard, Permission, Registry, log};
+
+/// View server diagnostics bundle (admin-only).
+pub const DIAGNOSTICS: Permission = Permission::new("api.diagnostics");
 
 fn guard() -> Guard {
     Guard::Requires {
         permission: LISTEN,
+        extract: auth::extract_credential,
+        deny: auth::deny,
+        form_credentials: false,
+    }
+}
+
+fn diagnostics_guard() -> Guard {
+    Guard::Requires {
+        permission: DIAGNOSTICS,
         extract: auth::extract_credential,
         deny: auth::deny,
         form_credentials: false,
@@ -79,14 +91,9 @@ fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
 
 /// Authenticated `/api/v1` routes.
 const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
-    // Auth & diagnostics.
+    // Auth.
     (Method::Get, "/api/v1/auth/me", system::me),
     (Method::Post, "/api/v1/auth/logout", system::logout),
-    (
-        Method::Get,
-        "/api/v1/diagnostics/bundle",
-        diagnostics::bundle,
-    ),
     // Delta sync & federated entities.
     (Method::Get, "/api/v1/sync", sync::sync),
     (Method::Get, "/api/v1/entities", entities::batch),
@@ -352,6 +359,10 @@ pub fn register(registry: &mut Registry) -> Fallible {
     if !registry.has_permission(LISTEN) {
         registry.permission(LISTEN, "Access the native Timbre HTTP API")?;
     }
+    registry.permission(
+        DIAGNOSTICS,
+        "View server diagnostics bundle and redacted log ring",
+    )?;
     registry.on::<Started>(on_started);
 
     registry.route(
@@ -365,6 +376,12 @@ pub fn register(registry: &mut Registry) -> Fallible {
         "/api/v1/diagnostics/reports",
         Guard::Public,
         diagnostics::submit_report,
+    )?;
+    registry.route(
+        Method::Get,
+        "/api/v1/diagnostics/bundle",
+        diagnostics_guard(),
+        diagnostics::bundle,
     )?;
 
     let g = guard();

@@ -183,13 +183,16 @@ impl SupervisorPool {
             spawn::persist_meta(ctx, &entry, meta).await;
         }
         if let Err(err) = &result {
+            let detail = err
+                .diagnostic_detail()
+                .unwrap_or_else(|| err.public_message().to_owned());
             log!(
                 ctx,
                 error,
                 log_events::PROVIDER_FAILED,
                 provider = entry.id.as_str(),
                 code = err.code().as_str(),
-                reason = err.public_message()
+                reason = detail.as_str()
             );
         }
         let stale = self.write(provider, |slot| {
@@ -208,9 +211,11 @@ impl SupervisorPool {
                     core.breaker.reset(Some(ctx), provider, "reloaded");
                 }
                 Err(err) => {
+                    let detail = err
+                        .diagnostic_detail()
+                        .unwrap_or_else(|| err.public_message().to_owned());
                     slot.fallback_health = ProviderHealth::Failed;
-                    slot.last_error =
-                        Some(format!("{}: {}", err.code().as_str(), err.public_message()));
+                    slot.last_error = Some(format!("{}: {detail}", err.code().as_str()));
                 }
             }
             None
@@ -247,7 +252,7 @@ impl SupervisorPool {
             hello: slot.hello(),
             toml_env: slot.entry.env.clone(),
             overrides: slot.overrides.clone(),
-            last_error: slot.last_error.clone(),
+            last_error: slot.current_last_error(),
         })
     }
 
@@ -341,7 +346,7 @@ fn summarize(slot: &ProviderSlot) -> SlotSummary {
         descriptor: slot.descriptor(),
         health: slot.health(),
         requires_account: slot.requires_account(),
-        last_error: slot.last_error.clone(),
+        last_error: slot.current_last_error(),
     }
 }
 

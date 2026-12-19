@@ -76,19 +76,52 @@ param(
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("timbre-install-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
 
+    function Resolve-LatestTag([string]$RepoSlug) {
+        $headers = @{ Accept = 'application/vnd.github+json' }
+        if ($token) { $headers.Authorization = "Bearer $token" }
+        try {
+            $tag = (Invoke-RestMethod -UseBasicParsing -Headers $headers "https://api.github.com/repos/$RepoSlug/releases/latest").tag_name
+            if ($tag) { return $tag }
+        } catch {
+            # Fall through to the /releases/latest redirect on rate limit or API error.
+        }
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoSlug/releases/latest")
+            $req.Method = 'HEAD'
+            $req.AllowAutoRedirect = $false
+            $resp = $req.GetResponse()
+            $loc = $resp.Headers['Location']
+            $resp.Close()
+            if ($loc -match '/releases/tag/([^/?#]+)$') { return $Matches[1] }
+        } catch [System.Net.WebException] {
+            if ($_.Exception.Response) {
+                $loc = $_.Exception.Response.Headers['Location']
+                $_.Exception.Response.Close()
+                if ($loc -match '/releases/tag/([^/?#]+)$') { return $Matches[1] }
+            }
+        }
+        return $null
+    }
+
+    function Install-Binary([string]$Source, [string]$Dest) {
+        $staged = "$Dest.new"
+        $backup = "$Dest.old"
+        Copy-Item -Force -Path $Source -Destination $staged
+        if (Test-Path $backup) { Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue }
+        if (Test-Path $Dest) {
+            Move-Item -Force -Path $Dest -Destination $backup
+        }
+        Move-Item -Force -Path $staged -Destination $Dest
+        Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue
+    }
+
     # Fetch <Prefix>-<tag>-<target>.zip of a repository, check it against the
     # release's SHA256SUMS.txt and return the directory it was unpacked into.
     function Get-Release([string]$Repo, [string]$Version, [string]$Prefix) {
         if ($Version -and -not $Version.StartsWith('v')) { $Version = "v$Version" }
         if (-not $Version) {
-            $headers = @{ Accept = 'application/vnd.github+json' }
-            if ($token) { $headers.Authorization = "Bearer $token" }
-            try {
-                $Version = (Invoke-RestMethod -UseBasicParsing -Headers $headers "https://api.github.com/repos/$Repo/releases/latest").tag_name
-            } catch {
-                throw "timbre install: could not look up the latest release of $Repo ($_)"
-            }
-            if (-not $Version) { throw "timbre install: no tag_name in the latest release answer of $Repo" }
+            $Version = Resolve-LatestTag $Repo
+            if (-not $Version) { throw "timbre install: could not look up the latest release of $Repo" }
         }
         $work = Join-Path $tmp $Prefix
         New-Item -ItemType Directory -Path $work | Out-Null
@@ -146,7 +179,7 @@ param(
         $exe = Join-Path $unpacked 'timbre.exe'
         if (-not (Test-Path $exe)) { throw 'timbre install: the server archive holds no timbre.exe' }
         $server = Join-Path $dir 'timbre.exe'
-        Copy-Item -Force -Path $exe -Destination $server
+        Install-Binary $exe $server
         Write-Host "Installed $server"
 
         $client = $null
@@ -155,7 +188,7 @@ param(
             $exe = Join-Path $unpacked 'timbre-desktop.exe'
             if (-not (Test-Path $exe)) { throw 'timbre install: the client archive holds no timbre-desktop.exe' }
             $client = Join-Path $dir 'timbre-desktop.exe'
-            Copy-Item -Force -Path $exe -Destination $client
+            Install-Binary $exe $client
             Write-Host "Installed $client"
         }
 
@@ -173,7 +206,7 @@ param(
                     continue
                 }
                 $dest = Join-Path $pluginsDir $binary.Name
-                Copy-Item -Force -Path $binary.FullName -Destination $dest
+                Install-Binary $binary.FullName $dest
                 [void]$blocks.Append("`n[providers.plugins.$id]`nbinary = $(ConvertTo-TomlPath $dest)`nsha256 = `"$(Get-Sha256 $dest)`"`n")
                 $pluginCount++
                 Write-Host "Installed $dest"
@@ -217,6 +250,10 @@ param(
             }
             if ($pluginCount) {
                 [IO.File]::AppendAllText($config, $blocks.ToString())
+                & $server --config $config plugin verify | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "timbre install: generated plugin configuration failed verification"
+                }
                 Write-Host "Added $pluginCount plugin blocks to $config"
             }
         }

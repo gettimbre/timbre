@@ -94,16 +94,18 @@ impl Reporter {
         if count == 0 {
             return;
         }
+        let now = (self.clock)();
         let fields: [(&'static str, &dyn LogValue); 1] = [("count", &count)];
-        let line = render(
-            self.format,
-            (self.clock)(),
-            Level::Warn,
-            event,
-            None,
-            &fields,
-        );
+        let line = render(self.format, now, Level::Warn, event, None, &fields);
         let _ = sink.write_all(line.as_bytes()).and_then(|()| sink.flush());
+        if let Some(file_sink) = &self.file_sink {
+            let json_line = render(Format::Json, now, Level::Warn, event, None, &fields);
+            if let Ok(mut file) = file_sink.try_lock() {
+                let _ = file
+                    .write_all(json_line.as_bytes())
+                    .and_then(|()| file.flush());
+            }
+        }
     }
 }
 

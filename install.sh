@@ -31,10 +31,46 @@ case "$os/$arch" in
     *) fail "no prebuilt binary for $os $arch; build from source: https://github.com/$repo#build-from-source" ;;
 esac
 
+token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
+case "$token" in
+    *[!A-Za-z0-9_]*) fail "GITHUB_TOKEN or GH_TOKEN holds characters a GitHub token never has" ;;
+esac
+
 if command -v curl >/dev/null 2>&1; then
     fetch() { curl -fsSL -o "$2" "$1"; }
+    fetch_api() {
+        if [ -n "$token" ]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -fsSL -K - -o "$2" "$1"
+        else
+            curl -fsSL -o "$2" "$1"
+        fi
+    }
+    resolve_latest_redirect() {
+        url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null || true)
+        case "$url" in
+            */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
+        esac
+    }
 elif command -v wget >/dev/null 2>&1; then
     fetch() { wget -q -O "$2" "$1"; }
+    fetch_api() {
+        if [ -n "$token" ]; then
+            (
+                umask 077
+                printf 'header = Authorization: Bearer %s\n' "$token" >"$tmp/wgetrc"
+            )
+            WGETRC="$tmp/wgetrc" wget -q -O "$2" "$1"
+        else
+            wget -q -O "$2" "$1"
+        fi
+    }
+    resolve_latest_redirect() {
+        url=$(wget --max-redirect=5 --spider -S "https://github.com/$1/releases/latest" 2>&1 |
+            sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*\([^[:space:]\r]*\).*/\1/p' | tail -n 1)
+        case "$url" in
+            */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
+        esac
+    }
 else
     fail "curl or wget is required"
 fi
@@ -52,10 +88,13 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 version=${TIMBRE_VERSION:-}
 if [ -z "$version" ]; then
-    fetch "https://api.github.com/repos/$repo/releases/latest" "$tmp/latest.json" ||
-        fail "could not look up the latest release; set TIMBRE_VERSION=vX.Y.Z"
-    version=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
-    [ -n "$version" ] || fail "no tag_name in the latest release answer"
+    if fetch_api "https://api.github.com/repos/$repo/releases/latest" "$tmp/latest.json"; then
+        version=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
+    fi
+    if [ -z "$version" ]; then
+        version=$(resolve_latest_redirect "$repo")
+    fi
+    [ -n "$version" ] || fail "could not look up the latest release; set TIMBRE_VERSION=vX.Y.Z"
 fi
 
 archive="timbre-$version-$target.tar.gz"

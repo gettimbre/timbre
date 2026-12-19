@@ -4,11 +4,16 @@
 //! coexists (the longest registered name wins) or fails registration with
 //! `kernel.command_taken` -- never silently shadowed by a hard-coded branch.
 
+use crate::bugreport;
 use crate::db;
+use crate::doctor;
 use crate::failures::TimbreFailure;
 use crate::health;
 use crate::init;
 use crate::log_events::{DATABASE_FAILED, STARTED};
+use crate::logs;
+use crate::plugin_cli;
+use crate::status;
 use std::io::Write;
 use std::sync::Arc;
 use timbre_edge_sqlite::{Database, SharedDatabase};
@@ -36,8 +41,33 @@ pub(crate) fn register(registry: &mut Registry) -> Fallible {
     )?;
     registry.command(
         "health",
-        "probe a running server over HTTP: health [<host:port>], exit 0 when it answers",
+        "probe a running server over HTTP or HTTPS: health [--json] [<url|host:port>]",
         health::run,
+    )?;
+    registry.command(
+        "doctor",
+        "check config, database, dirs, plugins, tools and server health: doctor [--json]",
+        doctor::run,
+    )?;
+    registry.command(
+        "status",
+        "show one-screen summary of server, version, plugins and library: status [--json]",
+        status::run,
+    )?;
+    registry.command(
+        "plugin",
+        "manage provider plugins: plugin <list|sync|verify|enable|disable>",
+        plugin_cli::run,
+    )?;
+    registry.command(
+        "logs",
+        "view rotating server or desktop logs: logs [--server|--desktop|--provider <id>]",
+        logs::run,
+    )?;
+    registry.command(
+        "bugreport",
+        "generate a strictly redacted diagnostics bundle: bugreport [--output <path>]",
+        bugreport::run,
     )?;
     registry.command("help", "show this list", help)?;
     registry.command(
@@ -122,6 +152,9 @@ pub(crate) fn classify(ctx: &Ctx, outcome: Fallible) -> Outcome {
 ///
 /// Propagates the handler's failure; an unknown command is `timbre.usage`.
 pub(crate) async fn dispatch(ctx: &Ctx, kernel: &Kernel, args: &[String]) -> Fallible {
+    if args.len() == 1 && matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        return help_list(ctx, kernel);
+    }
     let found = kernel.find_command(args).or_else(|| {
         let (first, tail) = args.split_first()?;
         if first == "backfill-artwork" {
@@ -135,20 +168,52 @@ pub(crate) async fn dispatch(ctx: &Ctx, kernel: &Kernel, args: &[String]) -> Fal
         }
     });
     let Some((handler, rest)) = found else {
-        // The usage failure is the answer here; a stdout that cannot take
-        // the command list does not change what went wrong.
+        if let Some(first) = args.first() {
+            let _ = ctx.say(format_args!("Unknown command: {first}"));
+        }
         let _ = help_list(ctx, kernel);
         return Err(Box::new(TimbreFailure::Usage) as Box<dyn Failure>);
     };
+    let handled_internally = matches!(
+        args.first().map(String::as_str),
+        Some(
+            "serve"
+                | "init"
+                | "health"
+                | "doctor"
+                | "status"
+                | "plugin"
+                | "logs"
+                | "bugreport"
+                | "db"
+                | "help"
+        )
+    );
+    if !handled_internally && rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+        let prefix_len = args.len().saturating_sub(rest.len());
+        let name = args.get(..prefix_len).unwrap_or(args).join(" ");
+        if let Some(entry) = kernel.commands().iter().find(|cmd| cmd.name == name) {
+            ctx.say(format_args!("usage: timbre {}", entry.name))?;
+            ctx.say(format_args!("  {}", entry.help))?;
+            return Ok(());
+        }
+    }
     handler(ctx.clone(), rest).await
 }
 
-fn with_database<T>(ctx: &Ctx, read: impl FnOnce(&Database) -> Fallible<T>) -> Fallible<T> {
+fn with_database<T>(
+    ctx: &Ctx,
+    require_configured: bool,
+    read: impl FnOnce(&Database) -> Fallible<T>,
+) -> Fallible<T> {
     let shared = ctx.resource::<SharedDatabase>().ok_or_else(|| {
         Box::new(TimbreFailure::DataDir {
             reason: "no database was installed for this run".to_owned(),
         }) as Box<dyn Failure>
     })?;
+    if require_configured {
+        db::ensure_db_target_configured(ctx, &shared)?;
+    }
     match shared.get(ctx) {
         Ok(database) => read(database),
         Err(failure) => {
@@ -194,6 +259,10 @@ pub(crate) fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> 
 /// serve attempt on the CLI runtime.
 fn serve(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
+        if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+            ctx.say(format_args!("usage: timbre serve [--exit-on-stdin-eof]"))?;
+            return Ok(());
+        }
         if let Err(reason) = parse_serve_args(&rest) {
             log!(
                 ctx,
@@ -209,7 +278,7 @@ fn serve(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
         let tls = ctx
             .resource::<timbre_edge_tls::TlsConfig>()
             .ok_or_else(|| Box::new(TimbreFailure::Runtime) as Box<dyn Failure>)?;
-        with_database(&ctx, |_| Ok(()))?;
+        with_database(&ctx, false, |_| Ok(()))?;
         let prepared_tls = if tls.enabled {
             Some(timbre_edge_tls::prepare(&ctx, &tls).await?)
         } else {
@@ -242,16 +311,29 @@ fn db_command(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
 }
 
 fn db_check(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
-    Box::pin(async move { with_database(&ctx, |database| db::check(&ctx, database, &rest)) })
+    Box::pin(async move {
+        if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+            return ctx.say(format_args!("usage: timbre db check"));
+        }
+        with_database(&ctx, true, |database| db::check(&ctx, database, &rest))
+    })
 }
 
 fn db_backup(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
-    Box::pin(async move { with_database(&ctx, |database| db::backup(&ctx, database, &rest)) })
+    Box::pin(async move {
+        if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+            return ctx.say(format_args!("usage: timbre db backup <file> [--force]"));
+        }
+        with_database(&ctx, true, |database| db::backup(&ctx, database, &rest))
+    })
 }
 
 fn db_prune(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
-        with_database(&ctx, |database| {
+        if rest.iter().any(|arg| arg == "-h" || arg == "--help") {
+            return ctx.say(format_args!("usage: timbre db prune [--yes]"));
+        }
+        with_database(&ctx, true, |database| {
             db::prune(&ctx, ctx.kernel(), database, &rest)
         })
     })
@@ -270,99 +352,5 @@ fn help_list(ctx: &Ctx, kernel: &Kernel) -> Fallible {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn noop(_: Ctx, _: Vec<String>) -> BoxFuture<Fallible> {
-        Box::pin(async { Ok(()) })
-    }
-
-    #[test]
-    fn a_module_claiming_a_builtin_name_fails_registration() {
-        // The table is one namespace. A module's `db check` collides with
-        // the built-in whichever registered first; `db vacuum` coexists and
-        // the longest prefix still wins.
-        let mut registry = Registry::new();
-        register(&mut registry).expect("the built-ins register into an empty table");
-        let error = registry
-            .command("db check", "mine", noop)
-            .expect_err("the name is taken by the built-in");
-        assert_eq!(error.code(), timbre_kernel::failures::COMMAND_TAKEN);
-        let mut registry = Registry::new();
-        registry
-            .command("db check", "mine", noop)
-            .expect("the module registers first");
-        let error = register(&mut registry).expect_err("the built-in collides");
-        assert_eq!(error.code(), timbre_kernel::failures::COMMAND_TAKEN);
-        let mut registry = Registry::new();
-        registry
-            .command("db vacuum", "mine", noop)
-            .expect("a fresh name under `db` registers");
-        register(&mut registry).expect("the built-ins fit around it");
-    }
-
-    #[test]
-    fn every_builtin_is_dispatchable_through_the_table() {
-        let mut registry = Registry::new();
-        register(&mut registry).expect("the built-ins register");
-        let kernel = registry.finish(
-            timbre_kernel::Logger::stdout(timbre_kernel::LogFilter::default()),
-            std::sync::Arc::new(timbre_kernel::ThreadRuntime::new()),
-        );
-        for name in [
-            "serve",
-            "init",
-            "health",
-            "help",
-            "db",
-            "db check",
-            "db backup",
-            "db prune",
-        ] {
-            let args: Vec<String> = name.split(' ').map(str::to_owned).collect();
-            assert!(
-                kernel.find_command(&args).is_some(),
-                "`{name}` is dispatchable"
-            );
-        }
-        // An unregistered verb under `db` reaches the `db` catch-all, which
-        // answers it as a usage error.
-        let (_handler, rest) = kernel
-            .find_command(&["db".to_owned(), "vacuum".to_owned()])
-            .expect("the bare `db` name is the longest prefix");
-        assert_eq!(rest, ["vacuum".to_owned()]);
-    }
-
-    #[test]
-    fn backfill_artwork_alias_dispatches_to_backfill_artwork_command() {
-        fn record(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
-            Box::pin(async move {
-                ctx.say(format_args!("args={}", args.join(",")))?;
-                Ok(())
-            })
-        }
-        let mut registry = Registry::new();
-        registry
-            .command("backfill artwork", "backfill", record)
-            .expect("register backfill artwork");
-        let output = timbre_kernel::testing::Shared::default();
-        let resources = timbre_kernel::Resources::new()
-            .with(Arc::new(timbre_kernel::command::Output::new(Box::new(
-                output.clone(),
-            ))))
-            .expect("output");
-        let kernel = registry.finish_with_resources(
-            timbre_kernel::Logger::stdout(timbre_kernel::LogFilter::default()),
-            Arc::new(timbre_kernel::ThreadRuntime::new()),
-            resources,
-        );
-        let ctx = Ctx::root(&kernel).for_cli();
-        let args = vec![
-            "backfill-artwork".to_owned(),
-            "--limit".to_owned(),
-            "5".to_owned(),
-        ];
-        timbre_kernel::block_on(dispatch(&ctx, &kernel, &args)).expect("dispatch succeeds");
-        assert_eq!(output.text().trim(), "args=--limit,5");
-    }
-}
+#[path = "commands_tests.rs"]
+mod tests;

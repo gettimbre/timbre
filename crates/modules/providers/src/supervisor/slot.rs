@@ -79,6 +79,13 @@ impl ProviderSlot {
             .map_or(self.fallback_health, PluginClient::health)
     }
 
+    pub(super) fn current_last_error(&self) -> Option<String> {
+        self.client
+            .as_ref()
+            .and_then(PluginClient::last_error)
+            .or_else(|| self.last_error.clone())
+    }
+
     pub(super) fn descriptor(&self) -> ProviderDescriptor {
         if let Some(mut desc) = self.live_descriptor() {
             desc.account_optional = !self.requires_account();

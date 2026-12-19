@@ -1,6 +1,6 @@
 //! Strict cross-script fallback matching when a track's title matches closely
 //! across two catalogs but the artist is written in different scripts (for
-//! example Latin `Yakushimaru Etsuko` vs. Japanese `やくしまるえつこ`).
+//! example Latin vs. Japanese/Cyrillic scripts).
 
 use super::latin::transliterate;
 use super::matching::{dash_split, folded_words, title_words};
@@ -160,7 +160,7 @@ fn script_readings(title: &str, artist: Option<&str>) -> Vec<ScriptReading> {
 }
 
 /// Match `source` and `candidate` when titles match strictly, durations agree
-/// within `±4s`, and the artists use opposite scripts (Latin vs. non-Latin).
+/// within `+/-4s`, and the artists use opposite scripts (Latin vs. non-Latin).
 ///
 /// The caller must already have checked previews, ISRC, and `VARIANT_WORDS`.
 pub(super) fn match_cross_script(

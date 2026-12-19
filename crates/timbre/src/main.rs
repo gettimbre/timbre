@@ -8,14 +8,19 @@
 //! on tokio; CLI commands on the kernel's `ThreadRuntime`. Commands that
 //! need the database share lazy open and migration; help never opens it.
 
+mod bugreport;
 mod commands;
 mod db;
+mod doctor;
 mod failures;
 mod health;
 mod init;
 mod log_events;
 mod logging;
+mod logs;
 mod modules;
+mod plugin_cli;
+mod status;
 
 use log_events::{CONFIG_FAILED, LOG_FILTER_INVALID, REGISTRATION_FAILED};
 use std::path::{Path, PathBuf};
@@ -62,16 +67,14 @@ fn main() -> ExitCode {
         Ok(parsed) => parsed,
         Err(reason) => return fatal_usage(reason),
     };
+    let help_flag =
+        args.len() == 1 && matches!(args.first().map(String::as_str), Some("-h" | "--help"));
     let init_cmd = args.first().is_some_and(|first| first == "init");
-    let config_source = if config_path.is_some() {
-        "explicit"
-    } else if std::env::var_os(timbre_edge_config::CONFIG_ENV).is_some() {
-        "env"
-    } else {
-        "cwd"
-    };
-    let config = if init_cmd && config_source == "cwd" {
-        // Never let a broken or untrusted CWD `./timbre.toml` block `timbre init`.
+    let config = if (init_cmd || help_flag)
+        && config_path.is_none()
+        && std::env::var_os(timbre_edge_config::CONFIG_ENV).is_none()
+    {
+        // Never let a broken or untrusted CWD `./timbre.toml` block `timbre init` or `--help`.
         Config::empty()
     } else {
         match Config::load(config_path.as_deref()) {
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
             Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
         }
     };
+    let config_source = config.source();
     let loaded_config_audit = config.path().map(|p| {
         (
             p.to_path_buf(),
@@ -107,8 +111,14 @@ fn main() -> ExitCode {
     let server_section: ServerSection = config.section("server").unwrap_or_default();
     let workers = server_section.workers;
     let serving = args.first().is_some_and(|first| first == "serve");
+    let stderr_logs = !serving
+        && (args.iter().any(|arg| arg == "--json")
+            || matches!(
+                args.first().map(String::as_str),
+                Some("doctor" | "status" | "plugin" | "logs" | "bugreport")
+            ));
     let (logger, log_file_warning) =
-        logging::build_logger(filter, &server_section.data_dir, serving);
+        logging::build_logger(filter, &server_section.data_dir, serving, stderr_logs);
     let resources = match runtime_resources(config) {
         Ok(resources) => resources,
         Err(failure) => return fatal(&CONFIG_FAILED, &*failure),

@@ -18,6 +18,19 @@ fn usage(ctx: &Ctx, reason: &str) -> Fallible {
 /// The verb under `db` that the command table does not know: the bare `db`
 /// entry receives it.
 pub(crate) fn unknown_verb(ctx: &Ctx, verb: &str) -> Fallible {
+    if matches!(verb, "-h" | "--help") {
+        ctx.say(format_args!("usage: timbre db <check|backup|prune>"))?;
+        ctx.say(format_args!(
+            "  check              run SQLite's integrity check"
+        ))?;
+        ctx.say(format_args!(
+            "  backup <file>      copy the database (--force to overwrite)"
+        ))?;
+        ctx.say(format_args!(
+            "  prune [--yes]      list or drop tables no module owns"
+        ))?;
+        return Ok(());
+    }
     if verb.is_empty() {
         return usage(ctx, "usage: timbre db <check|backup|prune>");
     }
@@ -25,6 +38,48 @@ pub(crate) fn unknown_verb(ctx: &Ctx, verb: &str) -> Fallible {
         ctx,
         format!("unknown db command `{verb}`; try check, backup or prune").as_str(),
     )
+}
+
+/// Refuse to silently create a brand-new empty `./data/timbre.db` in CWD when
+/// no config file was loaded, `TIMBRE_SERVER__DATA_DIR` was not set, and no
+/// database file exists yet.
+pub(crate) fn ensure_db_target_configured(
+    ctx: &Ctx,
+    shared: &timbre_edge_sqlite::SharedDatabase,
+) -> Fallible {
+    let db_path = shared.path();
+    if db_path.exists() {
+        return Ok(());
+    }
+    let has_config = ctx
+        .resource::<timbre_edge_config::Config>()
+        .is_some_and(|cfg| cfg.path().is_some());
+    let has_env_dir =
+        std::env::var_os("TIMBRE_SERVER__DATA_DIR").is_some_and(|val| !val.is_empty());
+    if has_config || has_env_dir {
+        return Ok(());
+    }
+    let searched: Vec<String> = timbre_edge_config::search_paths()
+        .into_iter()
+        .map(|(_, path)| path.display().to_string())
+        .collect();
+    ctx.say(format_args!(
+        "No Timbre config or database found (expected {}).",
+        db_path.display()
+    ))?;
+    ctx.say(format_args!("Searched: {}", searched.join(", ")))?;
+    ctx.say(format_args!(
+        "fix: run `timbre init` or pass `--config <path>`."
+    ))?;
+    log!(
+        ctx,
+        error,
+        crate::log_events::DATABASE_FAILED,
+        code = "timbre.database_missing",
+        path = db_path.display().to_string(),
+        reason = "refusing to create an empty database without a config"
+    );
+    Err(Box::new(TimbreFailure::Reported) as Box<dyn Failure>)
 }
 
 /// `timbre db check`: report the integrity check.
@@ -84,10 +139,7 @@ pub(crate) fn backup(
         );
     }
     database.backup(path, force)?;
-    ctx.say(format_args!(
-        "Database backed up to {:?}.",
-        path.to_string_lossy()
-    ))
+    ctx.say(format_args!("Database backed up to {}.", path.display()))
 }
 
 /// `timbre db prune [--yes]`: `--yes` is accepted in any position; anything
@@ -118,11 +170,15 @@ pub(crate) fn prune(
     } else {
         "Would drop"
     };
-    ctx.say(format_args!(
-        "{action} {} unowned tables: {:?}",
-        unowned.len(),
-        unowned
-    ))
+    if unowned.is_empty() {
+        ctx.say(format_args!("{action} 0 unowned tables."))
+    } else {
+        ctx.say(format_args!(
+            "{action} {} unowned tables: {}",
+            unowned.len(),
+            unowned.join(", ")
+        ))
+    }
 }
 
 /// Whether any word is exactly `flag`: `--force` and `--yes` are accepted in

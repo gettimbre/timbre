@@ -15,6 +15,12 @@ pub struct ServerBlock {
     pub latest: Option<String>,
     /// Its release page.
     pub release_url: Option<String>,
+    /// Optional truncated markdown release notes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    /// Optional RFC 3339 publish timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
     /// When the last check finished, RFC 3339 UTC.
     pub checked_at: Option<String>,
     /// See [`InstallKind::as_str`].
@@ -32,6 +38,12 @@ pub struct ProvidersBlock {
     pub latest: Option<String>,
     /// Its release page.
     pub release_url: Option<String>,
+    /// Optional truncated markdown release notes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    /// Optional RFC 3339 publish timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
     /// The command that updates the plugins.
     pub command: &'static str,
 }
@@ -78,6 +90,8 @@ impl UpdatesStatus {
                 current: current.to_owned(),
                 latest,
                 release_url,
+                release_notes: cache.server.release_notes.clone(),
+                published_at: cache.server.published_at.clone(),
                 checked_at: cache.server.checked_at.map(rfc3339),
                 install: install.as_str(),
                 command: install.server_command(),
@@ -86,6 +100,8 @@ impl UpdatesStatus {
                 current: oldest_plugin,
                 latest: plugins_latest,
                 release_url: plugins_url,
+                release_notes: cache.providers.release_notes.clone(),
+                published_at: cache.providers.published_at.clone(),
                 command: "timbre providers update",
             },
         }

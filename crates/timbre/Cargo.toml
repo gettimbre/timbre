@@ -19,6 +19,7 @@ timbre-auth = { workspace = true, optional = true }
 timbre-auth_guard = { workspace = true, optional = true }
 timbre-edge-config.workspace = true
 timbre-edge-http.workspace = true
+timbre-edge-release.workspace = true
 timbre-edge-runtime.workspace = true
 timbre-edge-sqlite.workspace = true
 timbre-edge-tls.workspace = true
@@ -44,7 +45,7 @@ timbre-edge-tags = { workspace = true, features = ["fixtures"] }
 timbre-kernel = { workspace = true, features = ["testing"] }
 
 [features]
-default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "mirror", "playlists", "providers", "radio", "stream", "subsonic", "subsonic_legacy", "updates"]
+default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "library", "mirror", "playlists", "providers", "radio", "stream", "subsonic", "subsonic_legacy", "updates"]
 activity = ["dep:timbre-activity"]
 api = ["dep:timbre-api"]
 audit = ["dep:timbre-audit"]

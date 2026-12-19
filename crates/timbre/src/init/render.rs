@@ -15,12 +15,14 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn prompt_interactive(ctx: &Ctx) -> Fallible<InitOptions> {
     let mut opts = InitOptions::default();
+    let default_out = opts.output.display().to_string();
+    let default_data = opts.data_dir.clone();
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
-    if let Some(out) = ask(&mut reader, "Config file path", "timbre.toml")? {
+    if let Some(out) = ask(&mut reader, "Config file path", &default_out)? {
         opts.output = PathBuf::from(out);
     }
-    if let Some(data) = ask(&mut reader, "Data directory", "data")? {
+    if let Some(data) = ask(&mut reader, "Data directory", &default_data)? {
         opts.data_dir = data;
     }
     if let Some(music) = ask(&mut reader, "Music directory (optional)", "")? {

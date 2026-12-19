@@ -21,4 +21,8 @@ impl Failure for WatchFailure {
     fn public_message(&self) -> &'static str {
         "Filesystem monitoring is unavailable."
     }
+
+    fn diagnostic_detail(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
 }

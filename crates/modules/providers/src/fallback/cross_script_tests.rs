@@ -37,7 +37,7 @@ fn cross_script_artist_matches_strict_title_and_duration() {
     );
     assert_eq!(method(&source, &dash_cand), Some(MatchMethod::Metadata));
 
-    // Within ±4s slack is accepted; just outside is rejected.
+    // Within +/-4s slack is accepted; just outside is rejected.
     assert_eq!(
         method(
             &source,

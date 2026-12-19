@@ -7,9 +7,12 @@
 
 #![warn(missing_docs)]
 
+mod discovery;
 pub mod failures;
 mod io;
 mod redact;
+
+pub use discovery::{default_config_path, default_data_dir, search_paths};
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -36,6 +39,7 @@ pub const DEFAULT_FILE: &str = "timbre.toml";
 /// A parsed config document, plus where it came from.
 pub struct Config {
     path: Option<PathBuf>,
+    source: &'static str,
     document: toml::Table,
     use_env: bool,
     world_writable: bool,
@@ -71,30 +75,49 @@ pub struct LogSection {
 
 impl Config {
     /// Read the config. `explicit` wins over `TIMBRE_CONFIG`, which wins over
-    /// `./timbre.toml`; none of them existing means an empty document, so every
-    /// section falls back to its defaults.
+    /// `./timbre.toml`, then `$XDG_CONFIG_HOME/timbre/timbre.toml`, then
+    /// `~/.config/timbre/timbre.toml`, then `$XDG_DATA_HOME/timbre/timbre.toml`.
+    /// None of them existing means an empty document, so every section falls
+    /// back to its defaults.
     ///
     /// # Errors
     ///
     /// `config.invalid` when the chosen file exists but cannot be read or
     /// parsed; the failure names the file and, for a parse error, the line.
     pub fn load(explicit: Option<&Path>) -> Fallible<Config> {
-        let (path, implicit_cwd) = if let Some(p) = explicit {
-            (p.to_path_buf(), false)
-        } else if let Some(env) = std::env::var_os(CONFIG_ENV) {
-            (PathBuf::from(env), false)
-        } else {
-            (PathBuf::from(DEFAULT_FILE), true)
-        };
-        if let Err(err) = std::fs::symlink_metadata(&path)
+        if let Some(p) = explicit {
+            return Self::load_candidate("explicit", p, false);
+        }
+        if let Some(env) = std::env::var_os(CONFIG_ENV).filter(|v| !v.is_empty()) {
+            return Self::load_candidate("env", Path::new(&env), false);
+        }
+        for (source, candidate) in discovery::search_paths() {
+            if let Err(err) = std::fs::symlink_metadata(&candidate)
+                && err.kind() == std::io::ErrorKind::NotFound
+            {
+                continue;
+            }
+            let implicit_cwd = source == "cwd";
+            return Self::load_existing(source, &candidate, implicit_cwd);
+        }
+        Ok(Self::empty())
+    }
+
+    fn load_candidate(source: &'static str, path: &Path, implicit_cwd: bool) -> Fallible<Config> {
+        if let Err(err) = std::fs::symlink_metadata(path)
             && err.kind() == std::io::ErrorKind::NotFound
         {
             return Ok(Self::empty());
         }
-        let read = io::read_config_file(&path, implicit_cwd)?;
+        Self::load_existing(source, path, implicit_cwd)
+    }
+
+    fn load_existing(source: &'static str, path: &Path, implicit_cwd: bool) -> Fallible<Config> {
+        let read = io::read_config_file(path, implicit_cwd)?;
         let document = parse_document(&path.display().to_string(), &read.text)?;
         Ok(Config {
-            path: Some(path),
+            path: Some(path.to_path_buf()),
+            source,
             document,
             use_env: true,
             world_writable: read.world_writable,
@@ -108,6 +131,7 @@ impl Config {
     pub fn empty() -> Config {
         Config {
             path: None,
+            source: "none",
             document: toml::Table::new(),
             use_env: true,
             world_writable: false,
@@ -125,6 +149,7 @@ impl Config {
         let document = parse_document(&path.display().to_string(), &read.text)?;
         Ok(Config {
             path: Some(path.to_path_buf()),
+            source: "explicit",
             document,
             use_env: false,
             world_writable: read.world_writable,
@@ -141,6 +166,7 @@ impl Config {
         let document = parse_document(name, text)?;
         Ok(Config {
             path: None,
+            source: "inline",
             document,
             use_env: false,
             world_writable: false,
@@ -152,6 +178,20 @@ impl Config {
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// How the configuration file was discovered (`explicit`, `env`, `cwd`,
+    /// `xdg_config`, `user_config`, `xdg_data`, or `none`).
+    #[must_use]
+    pub const fn source(&self) -> &'static str {
+        self.source
+    }
+
+    /// Render a redacted TOML summary suitable for bug reports, scrubbing
+    /// secrets, env tables, proxy URLs, and home directory paths.
+    #[must_use]
+    pub fn redacted_toml(&self) -> String {
+        discovery::render_redacted_toml(&self.document)
     }
 
     /// Whether the loaded configuration file was world-writable on Unix.

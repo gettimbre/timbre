@@ -25,6 +25,10 @@ pub struct RepoState {
     pub latest_version: Option<String>,
     /// The release page of `latest_version`.
     pub release_url: Option<String>,
+    /// Truncated markdown release notes from the latest release.
+    pub release_notes: Option<String>,
+    /// RFC 3339 publish timestamp of `latest_version`.
+    pub published_at: Option<String>,
     /// A version the operator chose not to be reminded of.
     pub dismissed_version: Option<String>,
     /// The release last installed by an update command, without the `v`.
@@ -46,11 +50,31 @@ impl RepoState {
 
     /// Record a finished check that found `latest`.
     pub fn record(&mut self, repo: Repo, now: u64, latest: &Version, etag: Option<String>) {
+        self.record_with_notes(repo, now, latest, etag, None, None);
+    }
+
+    /// Record a finished check that found `latest` along with optional release notes.
+    pub fn record_with_notes(
+        &mut self,
+        repo: Repo,
+        now: u64,
+        latest: &Version,
+        etag: Option<String>,
+        release_notes: Option<String>,
+        published_at: Option<String>,
+    ) {
+        let changed = self.latest_version.as_deref() != Some(latest.to_string().as_str());
         self.checked_at = Some(now);
         self.release_url = Some(repo.release_url(latest));
         self.latest_version = Some(latest.to_string());
         if etag.is_some() {
             self.etag = etag;
+        }
+        if release_notes.is_some() || changed {
+            self.release_notes = release_notes;
+        }
+        if published_at.is_some() || changed {
+            self.published_at = published_at;
         }
     }
 
@@ -61,6 +85,8 @@ impl RepoState {
         self.etag.clone_from(&checked.etag);
         self.latest_version.clone_from(&checked.latest_version);
         self.release_url.clone_from(&checked.release_url);
+        self.release_notes.clone_from(&checked.release_notes);
+        self.published_at.clone_from(&checked.published_at);
     }
 
     /// Whether a check is due at `now` with checks `interval` seconds apart.
@@ -195,6 +221,8 @@ mod tests {
             etag: Some("\"e1\"".to_owned()),
             latest_version: Some("0.1.5".to_owned()),
             release_url: Some(Repo::Server.release_url(&latest)),
+            release_notes: None,
+            published_at: None,
             dismissed_version: Some("0.1.5".to_owned()),
             installed_version: None,
         };

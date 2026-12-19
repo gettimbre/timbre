@@ -25,14 +25,54 @@
     }
     $target = 'x86_64-pc-windows-msvc'
 
+    $token = $env:GITHUB_TOKEN
+    if (-not $token) { $token = $env:GH_TOKEN }
+
+    function Resolve-LatestTag([string]$RepoSlug) {
+        $headers = @{ Accept = 'application/vnd.github+json' }
+        if ($token) { $headers.Authorization = "Bearer $token" }
+        try {
+            $tag = (Invoke-RestMethod -UseBasicParsing -Headers $headers "https://api.github.com/repos/$RepoSlug/releases/latest").tag_name
+            if ($tag) { return $tag }
+        } catch {
+            # Fall through to the /releases/latest redirect on rate limit or API error.
+        }
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://github.com/$RepoSlug/releases/latest")
+            $req.Method = 'HEAD'
+            $req.AllowAutoRedirect = $false
+            $resp = $req.GetResponse()
+            $loc = $resp.Headers['Location']
+            $resp.Close()
+            if ($loc -match '/releases/tag/([^/?#]+)$') { return $Matches[1] }
+        } catch [System.Net.WebException] {
+            if ($_.Exception.Response) {
+                $loc = $_.Exception.Response.Headers['Location']
+                $_.Exception.Response.Close()
+                if ($loc -match '/releases/tag/([^/?#]+)$') { return $Matches[1] }
+            }
+        }
+        return $null
+    }
+
+    function Install-Binary([string]$Source, [string]$Dest) {
+        $staged = "$Dest.new"
+        $backup = "$Dest.old"
+        Copy-Item -Force -Path $Source -Destination $staged
+        if (Test-Path $backup) { Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue }
+        if (Test-Path $Dest) {
+            Move-Item -Force -Path $Dest -Destination $backup
+        }
+        Move-Item -Force -Path $staged -Destination $Dest
+        Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue
+    }
+
     $version = $env:TIMBRE_VERSION
     if (-not $version) {
-        try {
-            $version = (Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases/latest").tag_name
-        } catch {
-            throw "timbre install: could not look up the latest release ($_); set `$env:TIMBRE_VERSION = 'vX.Y.Z'"
+        $version = Resolve-LatestTag $repo
+        if (-not $version) {
+            throw "timbre install: could not look up the latest release; set `$env:TIMBRE_VERSION = 'vX.Y.Z'"
         }
-        if (-not $version) { throw 'timbre install: no tag_name in the latest release answer' }
     }
 
     $archive = "timbre-$version-$target.zip"
@@ -71,7 +111,7 @@
 
         $dir = Join-Path $env:LOCALAPPDATA 'timbre\bin'
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Copy-Item -Force -Path $exe -Destination (Join-Path $dir 'timbre.exe')
+        Install-Binary $exe (Join-Path $dir 'timbre.exe')
         Write-Host "Installed $(Join-Path $dir 'timbre.exe')"
     } finally {
         Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue

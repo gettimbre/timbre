@@ -122,6 +122,12 @@ if command -v curl >/dev/null 2>&1; then
             curl -fsSL -o "$2" "$1"
         fi
     }
+    resolve_latest_redirect() {
+        url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null || true)
+        case "$url" in
+            */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
+        esac
+    }
 elif command -v wget >/dev/null 2>&1; then
     fetch() { wget -q -O "$2" "$1"; }
     fetch_api() {
@@ -134,6 +140,13 @@ elif command -v wget >/dev/null 2>&1; then
         else
             wget -q -O "$2" "$1"
         fi
+    }
+    resolve_latest_redirect() {
+        url=$(wget --max-redirect=5 --spider -S "https://github.com/$1/releases/latest" 2>&1 |
+            sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*\([^[:space:]\r]*\).*/\1/p' | tail -n 1)
+        case "$url" in
+            */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
+        esac
     }
 else
     fail "curl or wget is required"
@@ -159,10 +172,13 @@ download() {
     work="$tmp/$3"
     mkdir "$work"
     if [ -z "$version" ]; then
-        fetch_api "https://api.github.com/repos/$repo/releases/latest" "$work/latest.json" ||
-            fail "could not look up the latest release of $repo"
-        version=$(tr ',' '\n' <"$work/latest.json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-        [ -n "$version" ] || fail "no tag_name in the latest release answer of $repo"
+        if fetch_api "https://api.github.com/repos/$repo/releases/latest" "$work/latest.json"; then
+            version=$(tr ',' '\n' <"$work/latest.json" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+        fi
+        if [ -z "$version" ]; then
+            version=$(resolve_latest_redirect "$repo")
+        fi
+        [ -n "$version" ] || fail "could not look up the latest release of $repo"
     fi
     archive="$3-$version-$target.tar.gz"
     base="https://github.com/$repo/releases/download/$version"
@@ -305,6 +321,8 @@ else
     sed -n '/^Wrote /p' "$tmp/init.out"
     if [ -s "$blocks" ]; then
         cat "$blocks" >>"$config"
+        "$server" --config "$config" plugin verify >/dev/null 2>&1 ||
+            fail "generated plugin configuration failed verification"
         printf 'Added %s plugin blocks to %s\n' "$(grep -c '^\[providers\.plugins\.' "$blocks")" "$config"
     fi
 fi
