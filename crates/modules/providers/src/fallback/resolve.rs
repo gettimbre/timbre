@@ -1,8 +1,10 @@
 //! Finding a playable copy of a remote track: the local library first, then
 //! other ready providers.
 
+use super::library::from_library;
 use super::matching::{Candidate, TrackFacts, Verdict, assess};
-use super::priority::{eligible_providers, higher_priority_providers, local_quality_rank};
+use super::musicbrainz;
+use super::priority::{eligible_providers, higher_priority_providers};
 use super::race::first_in_order;
 use crate::browse;
 use crate::log_events::{FALLBACK_SOURCE_FAILED, FALLBACK_UNRESOLVED};
@@ -10,17 +12,15 @@ use crate::open;
 use crate::service::ProvidersCore;
 use std::sync::Arc;
 use std::time::Duration;
-use timbre_kernel::catalog::{Catalog, SearchWindow, SearchWindows, TrackKey};
 use timbre_kernel::entities::Entities;
 use timbre_kernel::entity::{Delivery, EntityKind, EntityRef, EntitySnapshot, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::{
-    FallbackTarget, LIBRARY_SOURCE, MatchMethod, ProviderItem, ResolvedFallback, SearchQuery,
-    StreamHead,
+    FallbackTarget, ProviderItem, ResolvedFallback, SearchQuery, StreamHead,
 };
 use timbre_kernel::{Ctx, Failure, Fallible, log};
 
-const SEARCH_LIMIT: usize = 10;
+pub(super) const SEARCH_LIMIT: usize = 10;
 /// One slow provider must not hold playback for long while still letting
 /// anonymous sources warm up on cold fallback searches.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
@@ -28,7 +28,7 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
 const PREFERRED_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Best-scored candidates of one provider whose stream is probed.
 const PROBED_PER_PROVIDER: usize = 3;
-const NO_MATCH: &str = "no_match";
+pub(super) const NO_MATCH: &str = "no_match";
 
 /// Smart Source Resolver: proactively look up a strictly higher-priority
 /// source (`Local (FLAC/ALAC > lossy) -> Lossless providers -> lower tiers`).
@@ -124,7 +124,7 @@ pub(super) async fn resolve(
 }
 
 /// `source=reason` of a source that gave no playable copy.
-fn miss(source: &str, reason: &str) -> String {
+pub(super) fn miss(source: &str, reason: &str) -> String {
     format!("{source}={reason}")
 }
 
@@ -199,88 +199,6 @@ async fn stored_snapshot(ctx: &Ctx, user: &UserName, track: &EntityRef) -> Optio
         .map(|entity| entity.snapshot.clone())
 }
 
-/// `None` when there is no library to ask.
-async fn from_library(
-    ctx: &Ctx,
-    facts: &TrackFacts,
-) -> Fallible<Option<Result<ResolvedFallback, String>>> {
-    let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
-        return Ok(None);
-    };
-    let facts = facts.clone();
-    let work_ctx = ctx.clone();
-    let found = ctx
-        .blocking(move || library_match(&work_ctx, &*catalog, &facts))
-        .await?;
-    Ok(Some(match found {
-        Ok(Some(found)) => Ok(found),
-        Ok(None) => Err(miss(LIBRARY_SOURCE, NO_MATCH)),
-        Err(failure) => {
-            skipped(ctx, LIBRARY_SOURCE, &*failure);
-            Err(miss(LIBRARY_SOURCE, failure.code().as_str()))
-        }
-    }))
-}
-
-fn library_match(
-    ctx: &Ctx,
-    catalog: &dyn Catalog,
-    facts: &TrackFacts,
-) -> Fallible<Option<ResolvedFallback>> {
-    let library = |track_id: String, match_method: MatchMethod| ResolvedFallback {
-        target: FallbackTarget::Library { track_id },
-        match_method,
-    };
-    if let Some(isrc) = &facts.isrc
-        && let Some((_, track_id)) = catalog
-            .tracks_by_key(ctx, TrackKey::Isrc, &[isrc.as_str()])?
-            .into_iter()
-            .map(|hit| {
-                let rank = catalog
-                    .track(ctx, &hit.track_id)
-                    .ok()
-                    .map_or((0_u8, 0_u32), |tr| local_quality_rank(&tr));
-                (rank, hit.track_id)
-            })
-            .max_by_key(|(rank, _)| *rank)
-    {
-        return Ok(Some(library(track_id, MatchMethod::Isrc)));
-    }
-    for query in facts.queries() {
-        if query.is_empty() {
-            continue;
-        }
-        let windows = SearchWindows {
-            tracks: SearchWindow {
-                count: SEARCH_LIMIT,
-                offset: 0,
-            },
-            ..SearchWindows::default()
-        };
-        let found = catalog.search(ctx, &query, windows)?;
-        let best = found
-            .tracks
-            .items
-            .iter()
-            .filter_map(|track| {
-                let candidate = Candidate {
-                    title: &track.title,
-                    artist: &track.display_artist,
-                    duration_ms: u64::try_from(track.duration.as_millis()).ok(),
-                    isrcs: &track.isrc,
-                    preview: false,
-                };
-                assess(facts, &candidate)
-                    .map(|verdict| (local_quality_rank(track), verdict, track.id.clone()))
-            })
-            .max_by_key(|(quality, verdict, _)| (*quality, verdict.score));
-        if let Some((_, verdict, id)) = best {
-            return Ok(Some(library(id, verdict.method)));
-        }
-    }
-    Ok(None)
-}
-
 async fn from_providers(
     core: &Arc<ProvidersCore>,
     ctx: &Ctx,
@@ -292,11 +210,53 @@ async fn from_providers(
     let order = core
         .settings()
         .map_or_else(|_| Vec::new(), |settings| settings.fallback_order.clone());
-    let searches = eligible_providers(core, user, track.source.provider(), &order)
-        .into_iter()
+    let eligible = eligible_providers(core, user, track.source.provider(), &order);
+    let searches = eligible
+        .iter()
+        .cloned()
         .map(|p| from_provider(core, ctx, user, p, &queries, facts, SEARCH_TIMEOUT))
         .collect();
-    first_in_order(searches).await
+    let mut misses = match first_in_order(searches).await {
+        Ok(found) => return Ok(found),
+        Err(misses) => misses,
+    };
+
+    let Some(isrc) = facts.isrc.as_deref() else {
+        return Err(misses);
+    };
+    let retry_providers: Vec<ProviderId> = eligible
+        .into_iter()
+        .filter(|provider| {
+            let suffix = format!("{}=no_match", provider.as_str());
+            misses.iter().any(|m| m == &suffix)
+        })
+        .collect();
+    if retry_providers.is_empty() {
+        return Err(misses);
+    }
+    let credits = core.fallbacks.musicbrainz.lookup(ctx, isrc).await;
+    for alt_facts in musicbrainz::alternate_facts(facts, &credits) {
+        let alt_queries = search_queries(&alt_facts);
+        if alt_queries.is_empty() {
+            continue;
+        }
+        let searches = retry_providers
+            .iter()
+            .cloned()
+            .map(|p| from_provider(core, ctx, user, p, &alt_queries, &alt_facts, SEARCH_TIMEOUT))
+            .collect();
+        match first_in_order(searches).await {
+            Ok(found) => return Ok(found),
+            Err(more) => {
+                for entry in more {
+                    if !misses.contains(&entry) {
+                        misses.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    Err(misses)
 }
 
 async fn from_provider(
@@ -379,7 +339,7 @@ fn judge(facts: &TrackFacts, item: &ProviderItem) -> Option<Verdict> {
     assess(facts, &candidate)
 }
 
-fn skipped(ctx: &Ctx, source: &str, failure: &dyn Failure) {
+pub(super) fn skipped(ctx: &Ctx, source: &str, failure: &dyn Failure) {
     log!(
         ctx,
         debug,

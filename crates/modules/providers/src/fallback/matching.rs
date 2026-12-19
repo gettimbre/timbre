@@ -190,17 +190,25 @@ pub(crate) fn assess(source: &TrackFacts, candidate: &Candidate<'_>) -> Option<V
     let candidates = readings(candidate.title, Some(candidate.artist));
     let mut artist_known = None;
     for wanted in readings(&source.title, source.artist.as_deref()) {
-        for offered in candidates.iter().filter(|r| r.title == wanted.title) {
-            match &wanted.artist {
-                Some(needed)
-                    if offered.artist.as_ref().is_some_and(|credited| {
-                        needed.iter().all(|word| credited.contains(word))
-                    }) =>
-                {
-                    artist_known = Some(true);
+        for offered in &candidates {
+            if offered.title == wanted.title {
+                match &wanted.artist {
+                    Some(needed)
+                        if offered.artist.as_ref().is_some_and(|credited| {
+                            needed.iter().all(|word| credited.contains(word))
+                        }) =>
+                    {
+                        artist_known = Some(true);
+                    }
+                    Some(_) => {}
+                    None => artist_known = artist_known.or(Some(false)),
                 }
-                Some(_) => {}
-                None => artist_known = artist_known.or(Some(false)),
+            } else if let Some(needed) = &wanted.artist
+                && offered.title == format!("{}{}", needed.concat(), wanted.title)
+            {
+                // Uploads without a dash delimiter often put `Artist Title` in
+                // the title while crediting the uploader channel as the artist.
+                artist_known = Some(true);
             }
         }
     }

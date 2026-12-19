@@ -7,8 +7,11 @@
 //! request of one playback reads the same bytes.
 
 mod cache_db;
+mod json;
 pub(crate) mod latin;
+mod library;
 pub(crate) mod matching;
+pub(crate) mod musicbrainz;
 mod policy;
 pub(crate) mod priority;
 mod race;
@@ -60,6 +63,7 @@ pub(crate) struct Fallbacks {
     flight: SingleFlight<Key, Option<ResolvedFallback>>,
     preferred_flight: SingleFlight<Key, Option<ResolvedFallback>>,
     refused: Mutex<HashMap<(UserName, ProviderId), Refusal>>,
+    musicbrainz: musicbrainz::MusicBrainzCache,
 }
 
 impl Fallbacks {

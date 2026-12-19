@@ -51,6 +51,9 @@ pub const FALLBACK_SOURCE_FAILED: LogEvent = LogEvent::new("providers.fallback_s
 /// source asked as `source=reason` (`no_match`, `client_drm` or a failure
 /// code).
 pub const FALLBACK_UNRESOLVED: LogEvent = LogEvent::new("providers.fallback_unresolved");
+/// A MusicBrainz ISRC lookup ran during cross-script fallback resolution.
+pub const FALLBACK_MUSICBRAINZ_LOOKUP: LogEvent =
+    LogEvent::new("providers.fallback_musicbrainz_lookup");
 /// A unified federated search completed across library and ready providers.
 pub const UNIFIED_SEARCH: LogEvent = LogEvent::new("providers.unified_search");
 /// One source timed out or failed during unified federated search.
