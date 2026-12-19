@@ -275,3 +275,38 @@ fn the_search_text_drops_features_and_edition_notes() {
     );
     assert_eq!(source.query(), "echo unit café del mar");
 }
+
+#[test]
+fn fallback_queries_append_normalized_isrc_and_assess_still_requires_proof() {
+    let source = TrackFacts::new(
+        "Cinderella",
+        Some("Soutaiseiriron"),
+        Some(199_413),
+        Some("tc-jpe-16-69885"),
+    )
+    .expect("facts");
+    let texts: Vec<String> = super::super::resolve::fallback_queries(&source)
+        .into_iter()
+        .map(|q| q.text)
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            "soutaiseiriron cinderella".to_owned(),
+            "TCJPE1669885".to_owned()
+        ]
+    );
+
+    let isrcs = ["TCJPE1669885".to_owned()];
+    let jp_with_isrc = Candidate {
+        isrcs: &isrcs,
+        ..candidate("シンデレラ", "相対性理論", Some(199_000))
+    };
+    assert_eq!(method(&source, &jp_with_isrc), Some(MatchMethod::Isrc));
+
+    // Catalogs that ignore ISRC in search can return unrelated songs whose
+    // duration happens to fall within a few seconds; without matching ISRC or
+    // title/artist metadata they must be rejected.
+    let unrelated_same_len = candidate("Salt on my lips", "G.D.R.", Some(199_000));
+    assert_eq!(method(&source, &unrelated_same_len), None);
+}

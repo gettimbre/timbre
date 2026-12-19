@@ -84,6 +84,19 @@ fn search_queries(facts: &TrackFacts) -> Vec<SearchQuery> {
         .collect()
 }
 
+pub(super) fn fallback_queries(facts: &TrackFacts) -> Vec<SearchQuery> {
+    let mut queries = search_queries(facts);
+    if let Some(isrc) = &facts.isrc
+        && !queries.iter().any(|q| q.text == *isrc)
+    {
+        queries.push(SearchQuery {
+            text: isrc.clone(),
+            kinds: vec![EntityKind::Track],
+        });
+    }
+    queries
+}
+
 pub(super) async fn resolve(
     core: &Arc<ProvidersCore>,
     ctx: &Ctx,
@@ -275,7 +288,7 @@ async fn from_providers(
     track: &EntityRef,
     facts: &TrackFacts,
 ) -> Result<ResolvedFallback, Vec<String>> {
-    let queries = search_queries(facts);
+    let queries = fallback_queries(facts);
     let order = core
         .settings()
         .map_or_else(|_| Vec::new(), |settings| settings.fallback_order.clone());
