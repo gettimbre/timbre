@@ -20,8 +20,11 @@ mod logging;
 mod logs;
 mod modules;
 mod plugin_cli;
+mod plugin_inspect;
+mod redact_privacy;
 mod status;
 
+use failures::{fatal, fatal_runtime, fatal_usage, fatal_with};
 use log_events::{CONFIG_FAILED, LOG_FILTER_INVALID, REGISTRATION_FAILED};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -29,8 +32,7 @@ use std::sync::Arc;
 use timbre_edge_config::{Config, ServerSection};
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::{
-    Ctx, Failure, FailureCode, Fallible, LogEvent, LogFilter, Logger, Registry, Resources,
-    ThreadRuntime, log,
+    Ctx, Failure, Fallible, LogFilter, Logger, Registry, Resources, ThreadRuntime, log,
 };
 
 fn parse_cli_args() -> Result<(Option<PathBuf>, Vec<String>), &'static str> {
@@ -59,6 +61,16 @@ fn parse_cli_args() -> Result<(Option<PathBuf>, Vec<String>), &'static str> {
     Ok((config_path, args))
 }
 
+/// Config load or validation failure preserved so `doctor` and `bugreport`
+/// can still run and surface the exact file, line/column, and reason.
+pub(crate) struct ConfigDiagnosticError(pub(crate) String);
+
+fn failure_detail_text(failure: &dyn Failure) -> String {
+    failure
+        .diagnostic_detail()
+        .unwrap_or_else(|| format!("{}: {}", failure.code().as_str(), failure.public_message()))
+}
+
 fn main() -> ExitCode {
     if let Some(code) = commands::version_flag() {
         return code;
@@ -67,20 +79,14 @@ fn main() -> ExitCode {
         Ok(parsed) => parsed,
         Err(reason) => return fatal_usage(reason),
     };
-    let help_flag =
-        args.len() == 1 && matches!(args.first().map(String::as_str), Some("-h" | "--help"));
-    let init_cmd = args.first().is_some_and(|first| first == "init");
-    let config = if (init_cmd || help_flag)
-        && config_path.is_none()
-        && std::env::var_os(timbre_edge_config::CONFIG_ENV).is_none()
+    let diag_cmd = matches!(
+        args.first().map(String::as_str),
+        Some("doctor" | "bugreport")
+    );
+    let (config, config_error) = match load_initial_config(config_path.as_deref(), &args, diag_cmd)
     {
-        // Never let a broken or untrusted CWD `./timbre.toml` block `timbre init` or `--help`.
-        Config::empty()
-    } else {
-        match Config::load(config_path.as_deref()) {
-            Ok(config) => config,
-            Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
-        }
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
     let config_source = config.source();
     let loaded_config_audit = config.path().map(|p| {
@@ -117,11 +123,15 @@ fn main() -> ExitCode {
                 args.first().map(String::as_str),
                 Some("doctor" | "status" | "plugin" | "logs" | "bugreport")
             ));
-    let (logger, log_file_warning) =
-        logging::build_logger(filter, &server_section.data_dir, serving, stderr_logs);
-    let resources = match runtime_resources(config) {
+    let (logger, log_file_warning) = logging::build_logger(
+        filter.clone(),
+        &server_section.data_dir,
+        serving,
+        stderr_logs,
+    );
+    let resources = match build_initial_resources(config, config_error, diag_cmd) {
         Ok(resources) => resources,
-        Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
+        Err(code) => return code,
     };
     let outcome: Fallible<ExitCode> = if serving {
         match timbre_edge_runtime::TokioRuntime::block_on_with(
@@ -137,31 +147,21 @@ fn main() -> ExitCode {
             ),
         ) {
             Ok(outcome) => outcome,
-            // The executor itself could not start: no future ran, so the
-            // failure is reported without a request context.
             Err(cause) => return fatal_runtime(&cause),
         }
     } else {
-        let kernel =
-            registry.finish_with_resources(logger, Arc::new(ThreadRuntime::new()), resources);
-        if let Err(failure) = kernel.check_config() {
-            return fatal(&CONFIG_FAILED, &*failure);
-        }
-        let ctx = Ctx::root(&kernel).for_cli();
-        logging::audit_loaded_config(&ctx, loaded_config_audit.as_ref(), config_source);
-        // Command handlers are futures driven on this thread: that is what
-        // the kernel's `block_on` is for, and why the command path finishes
-        // the kernel with a `ThreadRuntime`.
-        let dispatched = timbre_kernel::block_on(commands::dispatch(&ctx, &kernel, &args));
-        let outcome = commands::classify(&ctx, dispatched);
-        // Drain diagnostic logs before the exit code leaves `main`.
-        kernel.flush_log();
-        match outcome {
-            commands::Outcome::Success => Ok(ExitCode::SUCCESS),
-            commands::Outcome::Usage => Ok(ExitCode::from(2)),
-            commands::Outcome::Reported => Ok(ExitCode::FAILURE),
-            commands::Outcome::Failed(failure) => Err(failure),
-        }
+        run_cli_command(
+            registry,
+            logger,
+            resources,
+            &args,
+            diag_cmd,
+            filter,
+            &server_section.data_dir,
+            stderr_logs,
+            loaded_config_audit.as_ref(),
+            config_source,
+        )
     };
     match outcome {
         Ok(code) => code,
@@ -275,73 +275,102 @@ pub(crate) fn runtime_resources(config: Config) -> Fallible<Resources> {
         .with(Arc::new(SharedDatabase::new(path, prepare_data_dir)))
 }
 
-/// Report a startup or command failure with the default logger and exit 1.
-pub(crate) fn fatal(event: &LogEvent, failure: &dyn Failure) -> ExitCode {
-    let kernel = Registry::new().finish(
-        Logger::stdout(LogFilter::default()),
-        Arc::new(ThreadRuntime::new()),
-    );
-    log!(
-        Ctx::root(&kernel),
-        error,
-        *event,
-        code = failure.code().as_str(),
-        message = failure.public_message()
-    );
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CLI dispatch bundles startup resources, diagnostics fallback settings, and audit state"
+)]
+fn run_cli_command(
+    registry: Registry,
+    logger: Logger,
+    resources: Resources,
+    args: &[String],
+    diag_cmd: bool,
+    filter: LogFilter,
+    data_dir: &str,
+    stderr_logs: bool,
+    loaded_config_audit: Option<&(PathBuf, bool, Option<String>)>,
+    config_source: &str,
+) -> Fallible<ExitCode> {
+    let mut kernel =
+        registry.finish_with_resources(logger, Arc::new(ThreadRuntime::new()), resources);
+    if let Err(failure) = kernel.check_config() {
+        if !diag_cmd {
+            return Ok(fatal(&CONFIG_FAILED, &*failure));
+        }
+        let Some(fallback) = diagnostic_fallback_kernel(&*failure, filter, data_dir, stderr_logs)
+        else {
+            return Ok(fatal(&CONFIG_FAILED, &*failure));
+        };
+        kernel = fallback;
+    }
+    let ctx = Ctx::root(&kernel).for_cli();
+    logging::audit_loaded_config(&ctx, loaded_config_audit, config_source);
+    let dispatched = timbre_kernel::block_on(commands::dispatch(&ctx, &kernel, args));
+    let outcome = commands::classify(&ctx, dispatched);
     kernel.flush_log();
-    ExitCode::FAILURE
+    match outcome {
+        commands::Outcome::Success => Ok(ExitCode::SUCCESS),
+        commands::Outcome::Usage => Ok(ExitCode::from(2)),
+        commands::Outcome::Reported => Ok(ExitCode::FAILURE),
+        commands::Outcome::Failed(failure) => Err(failure),
+    }
 }
 
-/// The command line itself is unusable: report it like the usage block,
-/// exit 2, with the queue drained before the process leaves.
-fn fatal_usage(reason: &str) -> ExitCode {
-    let kernel = Registry::new().finish(
-        Logger::stdout(LogFilter::default()),
-        Arc::new(ThreadRuntime::new()),
-    );
-    log!(
-        Ctx::root(&kernel),
-        error,
-        log_events::USAGE,
-        reason = reason
-    );
-    kernel.flush_log();
-    ExitCode::from(2)
+fn load_initial_config(
+    config_path: Option<&Path>,
+    args: &[String],
+    diag_cmd: bool,
+) -> Result<(Config, Option<String>), ExitCode> {
+    let help_flag = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"));
+    let init_cmd = args.first().is_some_and(|first| first == "init");
+    if (init_cmd || help_flag)
+        && config_path.is_none()
+        && std::env::var_os(timbre_edge_config::CONFIG_ENV).is_none()
+    {
+        return Ok((Config::empty(), None));
+    }
+    match Config::load(config_path) {
+        Ok(config) => Ok((config, None)),
+        Err(failure) if diag_cmd => Ok((Config::empty(), Some(failure_detail_text(&*failure)))),
+        Err(failure) => Err(fatal(&CONFIG_FAILED, &*failure)),
+    }
 }
 
-fn fatal_with(event: &LogEvent, raw: &str, code: FailureCode) -> ExitCode {
-    let kernel = Registry::new().finish(
-        Logger::stdout(LogFilter::default()),
-        Arc::new(ThreadRuntime::new()),
-    );
-    log!(
-        Ctx::root(&kernel),
-        error,
-        *event,
-        value = raw,
-        code = code.as_str()
-    );
-    kernel.flush_log();
-    ExitCode::FAILURE
+fn build_initial_resources(
+    config: Config,
+    mut config_error: Option<String>,
+    diag_cmd: bool,
+) -> Result<Resources, ExitCode> {
+    let resources = match runtime_resources(config) {
+        Ok(resources) => resources,
+        Err(failure) if diag_cmd => {
+            config_error = Some(failure_detail_text(&*failure));
+            runtime_resources(Config::empty()).map_err(|err| fatal(&CONFIG_FAILED, &*err))?
+        }
+        Err(failure) => return Err(fatal(&CONFIG_FAILED, &*failure)),
+    };
+    match config_error {
+        Some(err) => resources
+            .with(Arc::new(ConfigDiagnosticError(err)))
+            .map_err(|failure| fatal(&CONFIG_FAILED, &*failure)),
+        None => Ok(resources),
+    }
 }
 
-/// The async executor could not start: report the operating system's reason,
-/// which the failure does not carry, next to the failure's own code.
-fn fatal_runtime(cause: &std::io::Error) -> ExitCode {
-    let failure = failures::TimbreFailure::Runtime;
-    let reason = cause.to_string();
-    let kernel = Registry::new().finish(
-        Logger::stdout(LogFilter::default()),
-        Arc::new(ThreadRuntime::new()),
-    );
-    log!(
-        Ctx::root(&kernel),
-        error,
-        log_events::RUNTIME_FAILED,
-        code = failure.code().as_str(),
-        message = failure.public_message(),
-        reason = reason.as_str()
-    );
-    kernel.flush_log();
-    ExitCode::FAILURE
+fn diagnostic_fallback_kernel(
+    failure: &dyn Failure,
+    filter: LogFilter,
+    data_dir: &str,
+    stderr_logs: bool,
+) -> Option<Arc<timbre_kernel::Kernel>> {
+    let err_text = failure_detail_text(failure);
+    let resources = runtime_resources(Config::empty())
+        .and_then(|r| r.with(Arc::new(ConfigDiagnosticError(err_text))))
+        .ok()?;
+    let mut registry = modules::registry().ok()?;
+    commands::register(&mut registry).ok()?;
+    let (logger, _) = logging::build_logger(filter, data_dir, false, stderr_logs);
+    Some(registry.finish_with_resources(logger, Arc::new(ThreadRuntime::new()), resources))
 }

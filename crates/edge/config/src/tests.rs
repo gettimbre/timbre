@@ -44,9 +44,23 @@ impl Drop for Dir {
 }
 
 #[test]
-fn a_missing_file_is_defaults() {
+fn an_explicit_missing_file_fails_loudly() {
     let dir = Dir::new("missing");
-    let config = Config::load(Some(&dir.0.join("absent.toml"))).expect("absent is defaults");
+    let absent = dir.0.join("absent.toml");
+    let error = Config::load(Some(&absent))
+        .err()
+        .expect("explicit missing config must fail");
+    assert_eq!(error.code(), INVALID);
+    let detail = error.diagnostic_detail().expect("diagnostic detail");
+    assert!(detail.contains("config file not found"), "{detail}");
+    assert!(detail.contains("absent.toml"), "{detail}");
+}
+
+#[test]
+fn an_env_candidate_missing_file_falls_back_to_defaults() {
+    let dir = Dir::new("missing-env");
+    let config = Config::load_candidate("env", &dir.0.join("absent.toml"), false)
+        .expect("absent env candidate is defaults");
     assert_eq!(config.path(), None);
     assert_eq!(
         config.section::<Sample>("absent").expect("defaults"),
@@ -68,6 +82,8 @@ fn a_broken_file_names_it_and_the_line() {
         message.contains("line: Some(2)"),
         "line 2 is reported: {message}"
     );
+    let detail = error.diagnostic_detail().expect("diagnostic detail");
+    assert!(detail.contains("timbre.toml:2:"), "{detail}");
 }
 
 #[test]

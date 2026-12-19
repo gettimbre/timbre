@@ -267,4 +267,17 @@ impl Failure for ProvidersFailure {
             _ => None,
         }
     }
+
+    fn diagnostic_detail(&self) -> Option<String> {
+        match self {
+            Self::InvalidConfig(_)
+            | Self::UnknownProvider(_)
+            | Self::Unavailable(_)
+            | Self::VaultIo(_)
+            | Self::FormatChanged(_)
+            | Self::UpstreamError(_)
+            | Self::Internal(_) => Some(self.to_string()),
+            _ => None,
+        }
+    }
 }

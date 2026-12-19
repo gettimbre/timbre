@@ -60,14 +60,24 @@
         $backup = "$Dest.old"
         Copy-Item -Force -Path $Source -Destination $staged
         if (Test-Path $backup) { Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue }
+        $movedOld = $false
         if (Test-Path $Dest) {
             Move-Item -Force -Path $Dest -Destination $backup
+            $movedOld = $true
         }
-        Move-Item -Force -Path $staged -Destination $Dest
+        try {
+            Move-Item -Force -Path $staged -Destination $Dest
+        } catch {
+            if ($movedOld -and (Test-Path $backup) -and -not (Test-Path $Dest)) {
+                Move-Item -Force -Path $backup -Destination $Dest -ErrorAction SilentlyContinue
+            }
+            throw
+        }
         Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue
     }
 
     $version = $env:TIMBRE_VERSION
+    if ($version -and -not $version.StartsWith('v')) { $version = "v$version" }
     if (-not $version) {
         $version = Resolve-LatestTag $repo
         if (-not $version) {

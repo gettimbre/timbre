@@ -143,7 +143,7 @@ elif command -v wget >/dev/null 2>&1; then
     }
     resolve_latest_redirect() {
         url=$(wget --max-redirect=5 --spider -S "https://github.com/$1/releases/latest" 2>&1 |
-            sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*\([^[:space:]\r]*\).*/\1/p' | tail -n 1)
+            awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); loc = $2 } END { print loc }')
         case "$url" in
             */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
         esac
@@ -163,13 +163,15 @@ fi
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t timbre)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-# download REPO VERSION PREFIX: fetch PREFIX-<tag>-<target>.tar.gz of REPO,
-# check it against the release's SHA256SUMS.txt and unpack it into $unpacked.
+# download REPO VERSION PREFIX [BASE_URL]: fetch PREFIX-<tag>-<target>.tar.gz
+# of REPO, check it against SHA256SUMS.txt and unpack it into $unpacked.
 download() {
     repo=$1
     version=$2
+    prefix=$3
+    override_base=${4:-}
     case "$version" in "" | v*) ;; *) version=v$version ;; esac
-    work="$tmp/$3"
+    work="$tmp/$prefix"
     mkdir "$work"
     if [ -z "$version" ]; then
         if fetch_api "https://api.github.com/repos/$repo/releases/latest" "$work/latest.json"; then
@@ -180,8 +182,8 @@ download() {
         fi
         [ -n "$version" ] || fail "could not look up the latest release of $repo"
     fi
-    archive="$3-$version-$target.tar.gz"
-    base="https://github.com/$repo/releases/download/$version"
+    archive="$prefix-$version-$target.tar.gz"
+    base=${override_base:-https://github.com/$repo/releases/download/$version}
     printf 'Downloading %s\n' "$archive"
     fetch "$base/$archive" "$work/$archive" || fail "could not download $base/$archive"
     fetch "$base/SHA256SUMS.txt" "$work/SHA256SUMS.txt" || fail "could not download $base/SHA256SUMS.txt"
@@ -222,14 +224,14 @@ for path in "$dir" "$plugins_dir"; do
 done
 mkdir -p "$dir"
 
-download gettimbre/timbre "${TIMBRE_VERSION:-}" timbre
+download gettimbre/timbre "${TIMBRE_VERSION:-}" timbre "${TIMBRE_BASE_URL:-}"
 [ -f "$unpacked/timbre" ] || fail "the server archive holds no timbre binary"
 server="$dir/timbre"
 place "$unpacked/timbre" "$server"
 printf 'Installed %s\n' "$server"
 
 if [ "$client" = yes ]; then
-    download gettimbre/timbre-client "${TIMBRE_CLIENT_VERSION:-}" timbre-desktop
+    download gettimbre/timbre-client "${TIMBRE_CLIENT_VERSION:-}" timbre-desktop "${TIMBRE_CLIENT_BASE_URL:-}"
     [ -f "$unpacked/timbre-desktop" ] || fail "the client archive holds no timbre-desktop binary"
     place "$unpacked/timbre-desktop" "$dir/timbre-desktop"
     printf 'Installed %s\n' "$dir/timbre-desktop"
@@ -268,7 +270,7 @@ fi
 blocks="$tmp/plugins.toml"
 : >"$blocks"
 if [ "$plugins" = yes ]; then
-    download gettimbre/timbre-providers "${TIMBRE_PROVIDERS_VERSION:-}" timbre-providers
+    download gettimbre/timbre-providers "${TIMBRE_PROVIDERS_VERSION:-}" timbre-providers "${TIMBRE_PROVIDERS_BASE_URL:-}"
     mkdir -p "$plugins_dir"
     # Plugin ids come from the binaries the release ships: provider-<id>.
     find "$unpacked" -type f -name 'provider-*' | sort >"$tmp/plugins.list"
@@ -297,9 +299,14 @@ fi
 key=
 if [ -f "$config" ]; then
     if [ -s "$blocks" ]; then
-        printf '\n%s exists and is left as it is. To enable the plugins, add these blocks to it and restart the server:\n' "$config"
-        cat "$blocks"
-        printf '\n'
+        if "$server" --config "$config" plugin sync --dir "$plugins_dir" >/dev/null 2>&1; then
+            "$server" --config "$config" plugin verify >/dev/null 2>&1 ||
+                fail "updated plugin pins in $config failed verification"
+            printf 'Updated plugin SHA-256 pins in %s (comments and existing settings preserved)\n' "$config"
+        else
+            printf '\n%s exists. Run the following command to refresh plugin pins and restart the server:\n' "$config"
+            printf '  "%s" --config "%s" plugin sync --dir "%s"\n\n' "$server" "$config" "$plugins_dir"
+        fi
     fi
 elif [ "$init" = no ]; then
     if [ -s "$blocks" ]; then
@@ -320,10 +327,16 @@ else
     key=$(sed -n -e '/^Wrote /q' -e '/^[A-Za-z0-9_-]\{20,\}$/p' "$tmp/init.out" | tail -n 1)
     sed -n '/^Wrote /p' "$tmp/init.out"
     if [ -s "$blocks" ]; then
-        cat "$blocks" >>"$config"
-        "$server" --config "$config" plugin verify >/dev/null 2>&1 ||
-            fail "generated plugin configuration failed verification"
-        printf 'Added %s plugin blocks to %s\n' "$(grep -c '^\[providers\.plugins\.' "$blocks")" "$config"
+        if "$server" --config "$config" plugin sync --dir "$plugins_dir" >/dev/null 2>&1; then
+            "$server" --config "$config" plugin verify >/dev/null 2>&1 || {
+                [ -z "$key" ] || printf 'Device key (save this): %s\n' "$key" >&2
+                fail "generated plugin configuration failed verification"
+            }
+            printf 'Synced %s plugin(s) into %s\n' "$(grep -c '^\[providers\.plugins\.' "$blocks")" "$config"
+        else
+            cat "$blocks" >>"$config"
+            printf 'Added %s plugin blocks to %s\n' "$(grep -c '^\[providers\.plugins\.' "$blocks")" "$config"
+        fi
     fi
 fi
 

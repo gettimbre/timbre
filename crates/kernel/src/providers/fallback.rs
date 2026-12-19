@@ -112,6 +112,22 @@ pub trait PlaybackFallback: Port {
         Box::pin(async { Ok(None) })
     }
 
+    /// Manually resolve and pin `(user, track)` to a specific audio source
+    /// (`"library"`/`"local"` or a configured provider id such as `"ytm"`,
+    /// `"soundcloud"`, `"spotify"`, `"tidal"`, `"yandex"`).
+    ///
+    /// Returns `Ok(Some(hit))` when a playable copy is found on that source,
+    /// or `Ok(None)` when the track is not available there.
+    fn select_source(
+        &self,
+        _ctx: &Ctx,
+        _user: &UserName,
+        _track: &EntityRef,
+        _target: &str,
+    ) -> BoxFuture<Fallible<Option<ResolvedFallback>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Drop the remembered fallback of `(user, track)` after it failed to play.
     fn forget(&self, user: &UserName, track: &EntityRef);
 }

@@ -21,6 +21,21 @@ env:
   TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
+  ci:
+    name: just ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.55.1,cargo-deny@0.20.2,cargo-machete@0.10.1,typos@1.52.2
+      - run: cargo install --locked committed@1.1.12
+      - run: just ci
+
   build:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -110,11 +125,14 @@ jobs:
 
   publish:
     name: checksums and release
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -130,20 +148,27 @@ jobs:
           if-no-files-found: error
       - name: Create or update the release
         if: github.ref_type == 'tag'
-        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          awk -v tag="$TAG" '
+            $0 ~ "^## " tag "([[:space:]]|$)" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md" || true
+          cd dist
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" timbre-* SHA256SUMS.txt --clobber
+          elif [ -s "$RUNNER_TEMP/notes.md" ]; then
+            gh release create "$TAG" timbre-* SHA256SUMS.txt --verify-tag --title "Timbre $TAG" --notes-file "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$TAG" timbre-* SHA256SUMS.txt --verify-tag --title "Timbre $TAG" --notes ""
+            gh release create "$TAG" timbre-* SHA256SUMS.txt --verify-tag --title "Timbre $TAG" --generate-notes
           fi
 
   image:
     name: container image
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -24,6 +24,7 @@ timbre-edge-fetch.workspace = true
 timbre-kernel.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time"] }
 toml.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 timbre-kernel = { workspace = true, features = ["testing"] }

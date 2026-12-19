@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.13
+
+### Highlights
+- **Manual Mid-Track Provider Switching:** Added `?prefer_provider=<id>` support to `/api/v1/stream/{id}` so clients can hot-swap playback between healthy providers (`ytm`, `soundcloud`, `spotify`, `tidal`, `yandex`, `local`, etc.) mid-track at the active playhead position.
+- **Comment-Preserving Plugin Sync & Upgrade Safety:** Switched `timbre plugin sync|enable|disable` to `toml_edit` so operator comments and section order stay intact, skipped invalid/backup filenames such as `provider-ytm-old`, validated configs before writing, and updated `install-full.sh`/`install-full.ps1` to reconcile plugin SHA-256 pins automatically on upgrades.
+- **Fail-Loud Config & Broken-Config Diagnostics:** Explicit `--config <missing>` now fails loudly instead of silently creating an empty database in CWD, and `timbre doctor` / `timbre bugreport` now run even on broken TOML to report the exact file, line, column, and parse error.
+- **Bugreport Privacy Scrub:** Redacted search queries, usernames, IPv4/IPv6 addresses, `$HOME`, `/mnt/...` paths, plugin `args`, and `library.roots` from `timbre bugreport` and tightened output files to mode `0600`.
+- **CI & Release Hardening:** Fixed `release_flow` integration tests, gated GitHub Releases on `just ci`, published release notes from `CHANGELOG.md`, and upgraded the cold-start + upgrade E2E harness.
+
 ## v0.1.12
 
 ### Highlights

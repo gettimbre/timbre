@@ -2,7 +2,7 @@
 
 use crate::profile;
 use crate::stream_resolve::{
-    apply_playback_headers, preview_header_value, remote_decision_response,
+    apply_playback_headers, preview_header_value, remote_decision_response, resolve_optional_prefer,
 };
 use crate::support::{ApiError, client_label, from_failure, path_param};
 use std::time::Duration;
@@ -46,30 +46,38 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Ok(v) => v.unwrap_or(0),
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
         };
+        let (target_id, forced_source) = match resolve_optional_prefer(&ctx, &req, &id).await {
+            Ok(pair) => pair,
+            Err(err) => return Ok(err.into_response(&ctx)),
+        };
         let opts = ServeOptions {
             client: Some(client_label(&req)),
             download_filename: None,
         };
+        let src = forced_source.as_deref();
         if req.method == Method::Head {
-            return match media.head_stream(&ctx, &id).await {
+            return match media.head_stream(&ctx, &target_id).await {
                 Ok(StreamProbe::Asset(asset)) => {
-                    Ok(apply_playback_headers(&ctx, &id, serve_asset(&req, asset, &opts)).await)
+                    Ok(
+                        apply_playback_headers(&ctx, &id, src, serve_asset(&req, asset, &opts))
+                            .await,
+                    )
                 }
                 Ok(StreamProbe::Timed { mime }) => {
-                    Ok(apply_playback_headers(&ctx, &id, serve_timed_head(&mime)).await)
+                    Ok(apply_playback_headers(&ctx, &id, src, serve_timed_head(&mime)).await)
                 }
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };
         }
         match media
-            .open_stream(&ctx, &id, Duration::from_millis(offset_ms))
+            .open_stream(&ctx, &target_id, Duration::from_millis(offset_ms))
             .await
         {
             Ok(OpenedStream::Asset(asset)) => {
-                Ok(apply_playback_headers(&ctx, &id, serve_asset(&req, asset, &opts)).await)
+                Ok(apply_playback_headers(&ctx, &id, src, serve_asset(&req, asset, &opts)).await)
             }
             Ok(OpenedStream::Timed(timed)) => {
-                Ok(apply_playback_headers(&ctx, &id, serve_timed(timed)).await)
+                Ok(apply_playback_headers(&ctx, &id, src, serve_timed(timed)).await)
             }
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }

@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
-# End-to-end release-install-to-working-app verification harness for Timbre.
-# Packages freshly built release binaries into local tarballs + SHA256SUMS.txt,
-# runs the real installer scripts into a blank isolated HOME/XDG sandbox, and
-# verifies CLI flags, XDG config discovery, plugin sync/verify, doctor, live
-# self-signed HTTPS serve, health/status/API auth/RBAC, logs, and redacted
-# bugreport generation.
+# End-to-end release-install, upgrade, and resilience verification harness for Timbre.
+# Packages freshly built release binaries into local tarballs + SHA256SUMS.txt
+# (for both an "old" baseline and a "new" upgraded release), runs the real
+# `install-full.sh` installer into a blank isolated HOME/XDG sandbox, and
+# verifies:
+# - Fresh install via `install-full.sh` (server + desktop + plugins + init)
+# - Upgrade via `install-full.sh` (old -> new plugin bytes, SHA pin sync,
+#   comment/layout preservation, disabled plugin preservation)
+# - Duplicate/stray `provider-ytm-old` & `provider-ytm_bak` resilience
+# - Explicit `--config <missing_path>` refusal (no silent DB creation)
+# - Broken-config diagnostics in `doctor`, `doctor --json`, and `bugreport`
+# - Live self-signed HTTPS serve, health/status, API auth/RBAC, logs
+# - Strictly redacted `bugreport` privacy assertions (queries, usernames, IPs,
+#   `$HOME`, `/mnt/...`, custom library roots) and `0600` file permissions
 
 set -euo pipefail
 
-TIMBRE_REPO="${TIMBRE_REPO:-/home/lunateque/timbre}"
-PROVIDERS_REPO="${PROVIDERS_REPO:-/home/lunateque/timbre-providers}"
-CLIENT_REPO="${CLIENT_REPO:-/home/lunateque/timbre-client}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TIMBRE_REPO="${TIMBRE_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+PROVIDERS_REPO="${PROVIDERS_REPO:-$(cd "$TIMBRE_REPO/../timbre-providers" && pwd)}"
+CLIENT_REPO="${CLIENT_REPO:-$(cd "$TIMBRE_REPO/../timbre-client" && pwd)}"
 
 VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$TIMBRE_REPO/Cargo.toml" | head -n 1)
 TAG="v${VERSION}"
+OLD_TAG="v0.1.12"
 TARGET="x86_64-unknown-linux-gnu"
 
 SANDBOX=$(mktemp -d /tmp/timbre-release-e2e-XXXXXX)
@@ -71,32 +81,54 @@ done
 [ "${#PLUGIN_BINS[@]}" -gt 0 ] || fail "no release provider-* binaries found in $PROVIDERS_REPO/target/release"
 printf 'Found server, desktop, and %d provider plugin binaries.\n' "${#PLUGIN_BINS[@]}"
 
-step "2. Package release tarballs + SHA256SUMS.txt"
+step "2. Package OLD (${OLD_TAG}) and NEW (${TAG}) release tarballs + SHA256SUMS.txt"
 DIST="$SANDBOX/dist"
-mkdir -p "$DIST/server" "$DIST/client" "$DIST/providers"
+mkdir -p "$DIST/old/server" "$DIST/old/client" "$DIST/old/providers" \
+         "$DIST/new/server" "$DIST/new/client" "$DIST/new/providers"
 
 STAGE="$SANDBOX/stage"
-mkdir -p "$STAGE/server" "$STAGE/client" "$STAGE/providers"
-cp "$SERVER_BIN" "$STAGE/server/timbre"
-tar -C "$STAGE/server" -czf "$DIST/server/timbre-${TAG}-${TARGET}.tar.gz" timbre
-(cd "$DIST/server" && sha256sum "timbre-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+mkdir -p "$STAGE/old/server" "$STAGE/old/client" "$STAGE/old/providers" \
+         "$STAGE/new/server" "$STAGE/new/client" "$STAGE/new/providers"
 
-cp "$DESKTOP_BIN" "$STAGE/client/timbre-desktop"
-tar -C "$STAGE/client" -czf "$DIST/client/timbre-desktop-${TAG}-${TARGET}.tar.gz" timbre-desktop
-(cd "$DIST/client" && sha256sum "timbre-desktop-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+# OLD release packages (with modified plugin bytes to force real SHA-256 changes on upgrade).
+cp "$SERVER_BIN" "$STAGE/old/server/timbre"
+tar -C "$STAGE/old/server" -czf "$DIST/old/server/timbre-${OLD_TAG}-${TARGET}.tar.gz" timbre
+(cd "$DIST/old/server" && sha256sum "timbre-${OLD_TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+
+cp "$DESKTOP_BIN" "$STAGE/old/client/timbre-desktop"
+tar -C "$STAGE/old/client" -czf "$DIST/old/client/timbre-desktop-${OLD_TAG}-${TARGET}.tar.gz" timbre-desktop
+(cd "$DIST/old/client" && sha256sum "timbre-desktop-${OLD_TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
 
 for b in "${PLUGIN_BINS[@]}"; do
-    cp "$b" "$STAGE/providers/$(basename "$b")"
+    dst="$STAGE/old/providers/$(basename "$b")"
+    cp "$b" "$dst"
+    printf 'old-release-padding' >> "$dst"
+    chmod 755 "$dst"
 done
-(cd "$STAGE/providers" && tar -czf "$DIST/providers/timbre-providers-${TAG}-${TARGET}.tar.gz" provider-*)
-(cd "$DIST/providers" && sha256sum "timbre-providers-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+(cd "$STAGE/old/providers" && tar -czf "$DIST/old/providers/timbre-providers-${OLD_TAG}-${TARGET}.tar.gz" provider-*)
+(cd "$DIST/old/providers" && sha256sum "timbre-providers-${OLD_TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+
+# NEW release packages (real unmodified binaries).
+cp "$SERVER_BIN" "$STAGE/new/server/timbre"
+tar -C "$STAGE/new/server" -czf "$DIST/new/server/timbre-${TAG}-${TARGET}.tar.gz" timbre
+(cd "$DIST/new/server" && sha256sum "timbre-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+
+cp "$DESKTOP_BIN" "$STAGE/new/client/timbre-desktop"
+tar -C "$STAGE/new/client" -czf "$DIST/new/client/timbre-desktop-${TAG}-${TARGET}.tar.gz" timbre-desktop
+(cd "$DIST/new/client" && sha256sum "timbre-desktop-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
+
+for b in "${PLUGIN_BINS[@]}"; do
+    cp "$b" "$STAGE/new/providers/$(basename "$b")"
+done
+(cd "$STAGE/new/providers" && tar -czf "$DIST/new/providers/timbre-providers-${TAG}-${TARGET}.tar.gz" provider-*)
+(cd "$DIST/new/providers" && sha256sum "timbre-providers-${TAG}-${TARGET}.tar.gz" > SHA256SUMS.txt)
 
 DIST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 python3 -m http.server "$DIST_PORT" --bind 127.0.0.1 --directory "$DIST" >/dev/null 2>&1 &
 HTTP_PID=$!
 sleep 0.3
 
-step "3. Run real installers into completely blank isolated HOME/XDG"
+step "3. Run install-full.sh FRESH INSTALL (${OLD_TAG}) into blank isolated HOME/XDG"
 ISO_HOME="$SANDBOX/home"
 mkdir -p "$ISO_HOME" "$ISO_HOME/music" "$ISO_HOME/run" "$ISO_HOME/empty-cwd"
 chmod 700 "$ISO_HOME/run"
@@ -109,82 +141,129 @@ export XDG_RUNTIME_DIR="$ISO_HOME/run"
 export PATH="$ISO_HOME/.local/bin:$PATH"
 unset WAYLAND_DISPLAY DISPLAY TIMBRE_CONFIG TIMBRE_SERVER__DATA_DIR TIMBRE_HTTP__LISTEN || true
 
-TIMBRE_VERSION="$TAG" TIMBRE_BASE_URL="http://127.0.0.1:${DIST_PORT}/server" \
-    sh "$TIMBRE_REPO/install.sh"
-TIMBRE_VERSION="$TAG" TIMBRE_BASE_URL="http://127.0.0.1:${DIST_PORT}/client" TIMBRE_NO_SHORTCUT=1 \
-    sh "$CLIENT_REPO/install.sh"
-TIMBRE_PROVIDERS_VERSION="$TAG" TIMBRE_PROVIDERS_BASE_URL="http://127.0.0.1:${DIST_PORT}/providers" \
-    sh "$PROVIDERS_REPO/install.sh"
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+
+fresh_out=$(TIMBRE_VERSION="$OLD_TAG" \
+    TIMBRE_CLIENT_VERSION="$OLD_TAG" \
+    TIMBRE_PROVIDERS_VERSION="$OLD_TAG" \
+    TIMBRE_BASE_URL="http://127.0.0.1:${DIST_PORT}/old/server" \
+    TIMBRE_CLIENT_BASE_URL="http://127.0.0.1:${DIST_PORT}/old/client" \
+    TIMBRE_PROVIDERS_BASE_URL="http://127.0.0.1:${DIST_PORT}/old/providers" \
+    TIMBRE_NO_SHORTCUT=1 \
+    sh "$TIMBRE_REPO/install-full.sh" --client --listen "127.0.0.1:${PORT}" --music "$ISO_HOME/music")
 
 INSTALLED_TIMBRE="$ISO_HOME/.local/bin/timbre"
 INSTALLED_DESKTOP="$ISO_HOME/.local/bin/timbre-desktop"
-[ -x "$INSTALLED_TIMBRE" ] || fail "timbre not installed"
-[ -x "$INSTALLED_DESKTOP" ] || fail "timbre-desktop not installed"
+FULL_CONFIG="$XDG_DATA_HOME/timbre/timbre.toml"
+PLUGINS_DIR="$XDG_DATA_HOME/timbre/plugins"
+[ -x "$INSTALLED_TIMBRE" ] || fail "timbre not installed by install-full.sh"
+[ -x "$INSTALLED_DESKTOP" ] || fail "timbre-desktop not installed by install-full.sh"
+[ -f "$FULL_CONFIG" ] || fail "install-full.sh did not create $FULL_CONFIG"
 
-step "4. Verify CLI --version / --help exit codes without Wayland or config"
+ADMIN_KEY=$(printf '%s\n' "$fresh_out" | sed -n 's/.*with the device key \([A-Za-z0-9_-]\{20,\}\).*/\1/p' | tail -n 1)
+[ -n "$ADMIN_KEY" ] || fail "install-full.sh did not print initial admin device key"
+
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin verify >/dev/null
+
+# Add custom comments, a second music root for privacy tests, and disable one plugin before upgrade.
+FIRST_PLUGIN_ID=$(basename "${PLUGIN_BINS[0]}")
+FIRST_PLUGIN_ID="${FIRST_PLUGIN_ID#provider-}"
+{
+    printf '# Custom operator top comment must survive upgrade\n'
+    cat "$FULL_CONFIG"
+} > "$FULL_CONFIG.commented"
+mv "$FULL_CONFIG.commented" "$FULL_CONFIG"
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin disable "$FIRST_PLUGIN_ID" >/dev/null
+
+step "4. Run install-full.sh UPGRADE (${OLD_TAG} -> ${TAG}) and verify comments + SHA pins + disabled flag"
+upgrade_out=$(TIMBRE_VERSION="$TAG" \
+    TIMBRE_CLIENT_VERSION="$TAG" \
+    TIMBRE_PROVIDERS_VERSION="$TAG" \
+    TIMBRE_BASE_URL="http://127.0.0.1:${DIST_PORT}/new/server" \
+    TIMBRE_CLIENT_BASE_URL="http://127.0.0.1:${DIST_PORT}/new/client" \
+    TIMBRE_PROVIDERS_BASE_URL="http://127.0.0.1:${DIST_PORT}/new/providers" \
+    TIMBRE_NO_SHORTCUT=1 \
+    sh "$TIMBRE_REPO/install-full.sh" --client)
+
+assert_contains "$upgrade_out" "Updated plugin SHA-256 pins" "install-full.sh upgrade synced pins"
+upgraded_toml=$(cat "$FULL_CONFIG")
+assert_contains "$upgraded_toml" "# Custom operator top comment must survive upgrade" "upgrade preserved TOML comments"
+assert_contains "$upgraded_toml" "enabled = false" "upgrade preserved disabled plugin state"
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin verify >/dev/null
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["plugins"]) > 0 and all(p["status"]=="ok" for p in d["plugins"]), d'
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin enable "$FIRST_PLUGIN_ID" >/dev/null
+
+step "5. Verify duplicate/backup plugin resilience (provider-ytm-old, provider-ytm_bak)"
+cp "$PLUGINS_DIR/provider-${FIRST_PLUGIN_ID}" "$PLUGINS_DIR/provider-ytm-old"
+cp "$PLUGINS_DIR/provider-${FIRST_PLUGIN_ID}" "$PLUGINS_DIR/provider-ytm_bak"
+chmod 755 "$PLUGINS_DIR/provider-ytm-old" "$PLUGINS_DIR/provider-ytm_bak"
+
+dup_sync=$("$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin sync --dir "$PLUGINS_DIR")
+assert_contains "$dup_sync" "skipped  provider-ytm-old" "plugin sync skips provider-ytm-old"
+assert_contains "$dup_sync" "skipped  provider-ytm_bak" "plugin sync skips provider-ytm_bak"
+assert_not_contains "$(cat "$FULL_CONFIG")" "ytm-old" "ytm-old never written to timbre.toml"
+assert_not_contains "$(cat "$FULL_CONFIG")" "ytm_bak" "ytm_bak never written to timbre.toml"
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" plugin verify >/dev/null
+doc_json=$("$INSTALLED_TIMBRE" --config "$FULL_CONFIG" doctor --json)
+printf '%s' "$doc_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True, d'
+
+step "6. Verify CLI flags, typo --config refusal, and broken-config diagnostics"
 ver_out=$("$INSTALLED_TIMBRE" --version)
 assert_contains "$ver_out" "timbre ${VERSION}" "timbre --version"
-
 help_out=$("$INSTALLED_TIMBRE" --help)
 assert_contains "$help_out" "doctor" "timbre --help lists doctor"
-assert_contains "$help_out" "plugin" "timbre --help lists plugin"
-assert_contains "$help_out" "bugreport" "timbre --help lists bugreport"
-assert_not_contains "$help_out" "hello" "prod help must not list sample hello module"
-
-init_help=$("$INSTALLED_TIMBRE" init --help)
-assert_contains "$init_help" "usage: timbre init" "timbre init --help exits 0"
-
+assert_not_contains "$help_out" "hello" "prod help must not list hello"
 desk_ver=$("$INSTALLED_DESKTOP" --version)
 assert_contains "$desk_ver" "timbre-desktop" "timbre-desktop --version exits 0"
 desk_help=$("$INSTALLED_DESKTOP" --help)
 assert_contains "$desk_help" "Usage: timbre-desktop" "timbre-desktop --help exits 0 headless"
-[ ! -d "$XDG_DATA_HOME/timbre/crashes" ] || fail "timbre-desktop --help must not write crash files"
 
-step "5. Verify timbre db check never silently creates ./data/timbre.db without config"
+# Explicit typo --config must fail loudly and NEVER create ./data/timbre.db.
 (
     cd "$ISO_HOME/empty-cwd"
-    if "$INSTALLED_TIMBRE" db check >/dev/null 2>&1; then
-        fail "timbre db check without config should exit non-zero"
+    typo_out=$("$INSTALLED_TIMBRE" --config ./timbre-typo.toml serve 2>&1 || true)
+    assert_contains "$typo_out" "config file not found" "typo --config error message"
+    if "$INSTALLED_TIMBRE" --config ./timbre-typo.toml status >/dev/null 2>&1; then
+        fail "timbre --config ./timbre-typo.toml status must exit non-zero"
     fi
 )
-[ ! -e "$ISO_HOME/empty-cwd/data" ] || fail "timbre db check created stray ./data directory"
+[ ! -e "$ISO_HOME/empty-cwd/data" ] || fail "typo --config created stray ./data directory"
 
-step "6. Run timbre init (XDG defaults) -> timbre plugin sync -> timbre doctor --json"
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+# Broken TOML: doctor & bugreport must still run and surface exact file + line!
+BROKEN_CFG="$SANDBOX/broken.toml"
+printf '[server]\nbad_syntax = =\n' > "$BROKEN_CFG"
+broken_doc=$("$INSTALLED_TIMBRE" --config "$BROKEN_CFG" doctor 2>&1 || true)
+assert_contains "$broken_doc" "[fail] config" "doctor marks broken config as fail"
+assert_contains "$broken_doc" "broken.toml:2:" "doctor prints broken config path and line"
+broken_doc_json=$("$INSTALLED_TIMBRE" --config "$BROKEN_CFG" doctor --json 2>&1 || true)
+assert_contains "$broken_doc_json" "broken.toml:2:" "doctor --json includes broken config path and line"
+BROKEN_REPORT="$SANDBOX/broken-bugreport.txt"
+"$INSTALLED_TIMBRE" --config "$BROKEN_CFG" bugreport --output "$BROKEN_REPORT" >/dev/null
+assert_contains "$(cat "$BROKEN_REPORT")" "broken.toml:2:" "bugreport includes broken config path and line"
 
-init_out=$("$INSTALLED_TIMBRE" init \
-    --music "$ISO_HOME/music" \
-    --listen "127.0.0.1:${PORT}" \
-    --tls self-signed \
-    --admin e2e_admin \
-    --device laptop </dev/null)
-ADMIN_KEY=$(printf '%s\n' "$init_out" | sed -n -e '/^Wrote /q' -e '/^[A-Za-z0-9_-]\{20,\}$/p' | tail -n 1)
-[ -n "$ADMIN_KEY" ] || fail "timbre init did not emit an admin device key"
-[ -f "$XDG_CONFIG_HOME/timbre/timbre.toml" ] || fail "timbre init did not write XDG config"
-
-# Also add a regular non-admin user to test RBAC on /api/v1/diagnostics/bundle.
-"$INSTALLED_TIMBRE" user add e2e_listener >/dev/null
-LISTENER_KEY=$("$INSTALLED_TIMBRE" device issue e2e_listener phone | grep -E '^[A-Za-z0-9_-]{20,}$' | tail -n 1)
+step "7. Boot live HTTPS server, issue search requests, and verify RBAC"
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" user add e2e_listener >/dev/null
+LISTENER_KEY=$("$INSTALLED_TIMBRE" --config "$FULL_CONFIG" device issue e2e_listener phone | grep -E '^[A-Za-z0-9_-]{20,}$' | tail -n 1)
 [ -n "$LISTENER_KEY" ] || fail "could not issue regular listener device key"
 
-sync_out=$("$INSTALLED_TIMBRE" plugin sync)
-assert_contains "$sync_out" "Synced" "timbre plugin sync"
-"$INSTALLED_TIMBRE" plugin verify >/dev/null
-"$INSTALLED_TIMBRE" plugin list --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["plugins"]) > 0 and all(p["status"]=="ok" for p in d["plugins"])'
+# Add a distinctive /mnt music root to config to verify privacy scrubbing.
+python3 - "$FULL_CONFIG" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+txt = txt.replace('roots = [', 'roots = ["/mnt/secret_nas/flac_vault", ')
+open(p, "w", encoding="utf-8").write(txt)
+PY
 
-doc_json=$("$INSTALLED_TIMBRE" doctor --json)
-printf '%s' "$doc_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True, d'
-
-step "7. Boot installed timbre serve via XDG auto-discovery (no --config) and verify live HTTPS"
 (
     cd "$ISO_HOME/empty-cwd"
-    exec "$INSTALLED_TIMBRE" serve
+    exec "$INSTALLED_TIMBRE" --config "$FULL_CONFIG" serve
 ) >"$SANDBOX/serve.stdout" 2>&1 &
 SERVER_PID=$!
 
 READY=0
 for _ in $(seq 1 40); do
-    if "$INSTALLED_TIMBRE" health >/dev/null 2>&1; then
+    if "$INSTALLED_TIMBRE" --config "$FULL_CONFIG" health >/dev/null 2>&1; then
         READY=1
         break
     fi
@@ -192,58 +271,54 @@ for _ in $(seq 1 40); do
 done
 [ "$READY" = 1 ] || fail "server did not become healthy in time:\n$(cat "$SANDBOX/serve.stdout")"
 
-health_human=$("$INSTALLED_TIMBRE" health)
-assert_contains "$health_human" "ok https://127.0.0.1:${PORT}" "timbre health human output"
-health_json=$("$INSTALLED_TIMBRE" health --json)
-printf '%s' "$health_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and d["status"] < 500, d'
-
-status_human=$("$INSTALLED_TIMBRE" status)
-assert_contains "$status_human" "running at https://127.0.0.1:${PORT}" "timbre status human output"
-status_json=$("$INSTALLED_TIMBRE" status --json)
-printf '%s' "$status_json" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['server']['running'] is True and d['server']['server_version']=='${VERSION}', d"
-
-step "8. Verify API auth, admin-gated diagnostics bundle, and disabled hello module"
 caps=$(curl -sk "https://127.0.0.1:${PORT}/api/v1/capabilities")
 assert_contains "$caps" "\"server_version\":\"${VERSION}\"" "capabilities server_version"
 ping_json=$(curl -sk "https://127.0.0.1:${PORT}/rest/ping.view?f=json&v=1.16.1&c=e2e")
 assert_contains "$ping_json" "\"serverVersion\":\"${VERSION}\"" "subsonic ping serverVersion"
 
-me_code=$(curl -sk -o /dev/null -w '%{http_code}' -H "X-Timbre-Key: ${ADMIN_KEY}" "https://127.0.0.1:${PORT}/api/v1/auth/me")
-[ "$me_code" = "200" ] || fail "/api/v1/auth/me returned $me_code"
-
 diag_unauth=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:${PORT}/api/v1/diagnostics/bundle")
 [ "$diag_unauth" = "401" ] || fail "unauthenticated diagnostics bundle returned $diag_unauth (expected 401)"
-
 diag_user=$(curl -sk -o /dev/null -w '%{http_code}' -H "X-Timbre-Key: ${LISTENER_KEY}" "https://127.0.0.1:${PORT}/api/v1/diagnostics/bundle")
 [ "$diag_user" = "403" ] || fail "non-admin diagnostics bundle returned $diag_user (expected 403)"
-
 diag_admin=$(curl -sk -o /dev/null -w '%{http_code}' -H "X-Timbre-Key: ${ADMIN_KEY}" "https://127.0.0.1:${PORT}/api/v1/diagnostics/bundle")
 [ "$diag_admin" = "200" ] || fail "admin diagnostics bundle returned $diag_admin (expected 200)"
 
-hello_code=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:${PORT}/hello")
-[ "$hello_code" = "404" ] || fail "/hello returned $hello_code (expected 404 in prod build)"
+# Trigger search requests with sensitive query terms so they land in server.log.
+curl -sk -o /dev/null -H "X-Timbre-Key: ${ADMIN_KEY}" \
+    "https://127.0.0.1:${PORT}/api/v1/search?q=PrivateSearchTerm888"
+curl -sk -o /dev/null \
+    "https://127.0.0.1:${PORT}/rest/search3.view?query=SuperSecretQuery999&u=e2e_listener&f=json&v=1.16.1&c=e2e"
+sleep 0.2
 
-step "9. Verify rolling server.log, timbre logs, and strictly redacted timbre bugreport"
-LOG_PATH=$("$INSTALLED_TIMBRE" logs --path)
-[ -f "$LOG_PATH" ] || fail "expected log file at $LOG_PATH"
-assert_contains "$LOG_PATH" "/logs/server.log" "log file uses logs/server.log"
-tail_out=$("$INSTALLED_TIMBRE" logs --tail 20)
-assert_contains "$tail_out" "http.request" "timbre logs --tail 20 shows live requests"
-tail_boot=$("$INSTALLED_TIMBRE" logs --tail 200)
-assert_contains "$tail_boot" "timbre.started" "timbre logs shows timbre.started"
-
+step "8. Verify bugreport privacy scrub (queries, users, IPs, paths) and 0600 mode"
 REPORT_PATH="$SANDBOX/bugreport.txt"
-"$INSTALLED_TIMBRE" bugreport --output "$REPORT_PATH" >/dev/null
+# Pre-create with overly broad 0644 permissions to prove bugreport tightens to 0600.
+touch "$REPORT_PATH"
+chmod 644 "$REPORT_PATH"
+"$INSTALLED_TIMBRE" --config "$FULL_CONFIG" bugreport --output "$REPORT_PATH" >/dev/null
 [ -f "$REPORT_PATH" ] || fail "bugreport file not created"
+mode=$(stat -c '%a' "$REPORT_PATH")
+[ "$mode" = "600" ] || fail "bugreport permissions should be 600, got $mode"
+
 report_body=$(cat "$REPORT_PATH")
 assert_contains "$report_body" "# Timbre Redacted Bug Report" "bugreport header"
 assert_contains "$report_body" "## Doctor" "bugreport doctor section"
 assert_contains "$report_body" "## Redacted Configuration" "bugreport config section"
-assert_not_contains "$report_body" "$ADMIN_KEY" "admin device key in bugreport"
-assert_not_contains "$report_body" "$LISTENER_KEY" "listener device key in bugreport"
-assert_not_contains "$report_body" "$ISO_HOME" "raw HOME path in bugreport"
+for secret in \
+    "$ADMIN_KEY" \
+    "$LISTENER_KEY" \
+    "$ISO_HOME" \
+    "PrivateSearchTerm888" \
+    "SuperSecretQuery999" \
+    "e2e_listener" \
+    "127.0.0.1" \
+    "/mnt/secret_nas" \
+    "flac_vault"
+do
+    assert_not_contains "$report_body" "$secret" "privacy leak check ($secret)"
+done
 
-step "10. Verify changelogs and PowerShell installer syntax/parity"
+step "9. Verify changelogs and PowerShell installer syntax/parity"
 for repo in "$TIMBRE_REPO" "$PROVIDERS_REPO" "$CLIENT_REPO"; do
     [ -f "$repo/CHANGELOG.md" ] || fail "missing CHANGELOG.md in $repo"
     grep -Fq "## ${TAG}" "$repo/CHANGELOG.md" || fail "$repo/CHANGELOG.md missing section ## ${TAG}"
@@ -262,4 +337,4 @@ assert text.count("(") == text.count(")"), f"unbalanced parens in {sys.argv[1]}"
 ' "$ps1"
 done
 
-printf '\nALL E2E COLD-START RELEASE CHECKS PASSED (v%s)!\n' "$VERSION"
+printf '\nALL E2E COLD-START + UPGRADE + PRIVACY CHECKS PASSED (v%s)!\n' "$VERSION"

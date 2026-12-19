@@ -8,13 +8,15 @@ pub const INVALID: FailureCode = FailureCode::new("config.invalid");
 /// Failures raised while reading configuration.
 #[derive(Debug)]
 pub enum ConfigFailure {
-    /// `file` is the path that was read; `line`, when present, is where the
-    /// problem is in it.
+    /// `file` is the path that was read; `line` and `col`, when present, locate
+    /// where the problem is in it.
     Invalid {
         /// The offending file.
         file: String,
         /// One-based line of the problem, when the parser reported a span.
         line: Option<usize>,
+        /// One-based column of the problem, when the parser reported a span.
+        col: Option<usize>,
         /// What is wrong, in the parser's own words.
         reason: String,
     },
@@ -32,5 +34,28 @@ impl Failure for ConfigFailure {
 
     fn public_message(&self) -> &'static str {
         "The server failed to start."
+    }
+
+    fn diagnostic_detail(&self) -> Option<String> {
+        match self {
+            Self::Invalid {
+                file,
+                line: Some(line),
+                col: Some(col),
+                reason,
+            } => Some(format!("{file}:{line}:{col}: {reason}")),
+            Self::Invalid {
+                file,
+                line: Some(line),
+                col: None,
+                reason,
+            } => Some(format!("{file}:{line}: {reason}")),
+            Self::Invalid {
+                file,
+                line: None,
+                reason,
+                ..
+            } => Some(format!("{file}: {reason}")),
+        }
     }
 }

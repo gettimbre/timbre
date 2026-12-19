@@ -37,8 +37,8 @@ pub use install::{InstallKind, Probe, running_exe};
 pub use pins::{rewrite_pins, write_atomic};
 pub use platform::{TARGET, archive_name, binary_name};
 pub use plugin_toml::{
-    SyncOutcome, discover_plugin_binaries, set_plugin_enabled_in_toml, sha256_file,
-    sync_plugins_in_toml,
+    DiscoveryReport, SyncOutcome, discover_plugin_binaries, discover_plugin_binaries_detailed,
+    render_synced_plugins_toml, set_plugin_enabled_in_toml, sha256_file, sync_plugins_in_toml,
 };
 pub use repo::Repo;
 pub use status::{ProvidersBlock, ServerBlock, UpdatesStatus, rfc3339};

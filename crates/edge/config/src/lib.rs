@@ -77,16 +77,17 @@ impl Config {
     /// Read the config. `explicit` wins over `TIMBRE_CONFIG`, which wins over
     /// `./timbre.toml`, then `$XDG_CONFIG_HOME/timbre/timbre.toml`, then
     /// `~/.config/timbre/timbre.toml`, then `$XDG_DATA_HOME/timbre/timbre.toml`.
-    /// None of them existing means an empty document, so every section falls
-    /// back to its defaults.
+    /// When no explicit path was given and no file exists, returns an empty
+    /// document so every section falls back to its defaults.
     ///
     /// # Errors
     ///
-    /// `config.invalid` when the chosen file exists but cannot be read or
-    /// parsed; the failure names the file and, for a parse error, the line.
+    /// `config.invalid` when an explicit `--config` path does not exist, or
+    /// when the chosen file exists but cannot be read or parsed; the failure
+    /// names the file and, for a parse error, the line and column.
     pub fn load(explicit: Option<&Path>) -> Fallible<Config> {
         if let Some(p) = explicit {
-            return Self::load_candidate("explicit", p, false);
+            return Self::load_explicit(p);
         }
         if let Some(env) = std::env::var_os(CONFIG_ENV).filter(|v| !v.is_empty()) {
             return Self::load_candidate("env", Path::new(&env), false);
@@ -101,6 +102,20 @@ impl Config {
             return Self::load_existing(source, &candidate, implicit_cwd);
         }
         Ok(Self::empty())
+    }
+
+    fn load_explicit(path: &Path) -> Fallible<Config> {
+        if let Err(err) = std::fs::symlink_metadata(path)
+            && err.kind() == std::io::ErrorKind::NotFound
+        {
+            return Err(Box::new(ConfigFailure::Invalid {
+                file: path.display().to_string(),
+                line: None,
+                col: None,
+                reason: format!("config file not found: {}", path.display()),
+            }));
+        }
+        Self::load_existing("explicit", path, false)
     }
 
     fn load_candidate(source: &'static str, path: &Path, implicit_cwd: bool) -> Fallible<Config> {
@@ -242,6 +257,7 @@ impl Config {
                 return Err(Box::new(ConfigFailure::Invalid {
                     file: self.file_name(),
                     line: None,
+                    col: None,
                     reason: format!("the section `{name}` is not a table"),
                 }));
             }
@@ -257,6 +273,7 @@ impl Config {
                 return Err(Box::new(ConfigFailure::Invalid {
                     file: self.file_name(),
                     line: None,
+                    col: None,
                     reason: format!("`{key}` names no key in the `{name}` section"),
                 }));
             }
@@ -275,6 +292,7 @@ impl Config {
             Box::new(ConfigFailure::Invalid {
                 file: self.file_name(),
                 line: None,
+                col: None,
                 reason: hide_value(&reason),
             }) as Box<dyn timbre_kernel::Failure>
         })
@@ -296,12 +314,14 @@ fn unicode_vars(pair: (std::ffi::OsString, std::ffi::OsString)) -> Option<(Strin
 }
 
 /// The one TOML parse both `load` and the `fuzzing` seam use: a table or a
-/// `config.invalid` that names the file and the line.
+/// `config.invalid` that names the file, line, and column.
 pub(crate) fn parse_document(file: &str, text: &str) -> Fallible<toml::Table> {
     toml::from_str::<toml::Table>(text).map_err(|error| {
+        let (line, col) = line_col_of(text, error.span());
         Box::new(ConfigFailure::Invalid {
             file: file.to_owned(),
-            line: line_of(text, error.span()),
+            line,
+            col,
             // `Display` quotes the offending source line back; a config
             // value can be a secret, so only the parser's own words stay.
             reason: hide_value(error.message()),
@@ -309,10 +329,17 @@ pub(crate) fn parse_document(file: &str, text: &str) -> Fallible<toml::Table> {
     })
 }
 
-/// The one-based line holding the error's span start, when the span is known.
-fn line_of(text: &str, span: Option<std::ops::Range<usize>>) -> Option<usize> {
-    let start = span?.start.min(text.len());
-    Some(text[..start].matches('\n').count() + 1)
+/// The one-based `(line, col)` holding the error's span start, when known.
+fn line_col_of(text: &str, span: Option<std::ops::Range<usize>>) -> (Option<usize>, Option<usize>) {
+    let Some(range) = span else {
+        return (None, None);
+    };
+    let start = range.start.min(text.len());
+    let prefix = text.get(..start).unwrap_or("");
+    let line = prefix.matches('\n').count() + 1;
+    let last_nl = prefix.rfind('\n').map_or(0, |pos| pos + 1);
+    let col = prefix.get(last_nl..).unwrap_or("").chars().count() + 1;
+    (Some(line), Some(col))
 }
 
 #[cfg(test)]

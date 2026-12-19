@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use timbre_edge_config::{Config, ServerSection};
-use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, log, sanitize_single_line};
+use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, log};
 
 const DEFAULT_TAIL: usize = 50;
 
@@ -244,47 +244,9 @@ fn follow_file(ctx: &Ctx, path: &Path, provider: Option<&str>) -> Fallible {
 }
 
 /// Apply defensive redaction to a log line before printing or bundling:
-/// scrubs headers, bearer tokens, cookies, device keys, query secrets, and
-/// local home directory paths.
+/// scrubs query strings, usernames, IP addresses, credentials, and local paths.
 pub(crate) fn redact_log_line(raw: &str) -> String {
-    let mut out = sanitize_single_line(raw);
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-        && out.contains(&home)
-    {
-        out = out.replace(&home, "~");
-    }
-    if let Ok(profile) = std::env::var("USERPROFILE")
-        && !profile.is_empty()
-        && out.contains(&profile)
-    {
-        out = out.replace(&profile, "~");
-    }
-    redact_unix_home_prefixes(&out)
-}
-
-fn redact_unix_home_prefixes(input: &str) -> String {
-    let mut result = input.to_owned();
-    for prefix in ["/home/", "/Users/"] {
-        let mut cursor = 0;
-        while let Some(rel) = result.get(cursor..).and_then(|s| s.find(prefix)) {
-            let start = cursor + rel;
-            let user_start = start + prefix.len();
-            let rest = result.get(user_start..).unwrap_or("");
-            let user_len = rest
-                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.')
-                .unwrap_or(rest.len());
-            if user_len == 0 {
-                cursor = user_start;
-                continue;
-            }
-            let replacement = format!("{prefix}[user]");
-            let end = user_start + user_len;
-            result.replace_range(start..end, &replacement);
-            cursor = start + replacement.len();
-        }
-    }
-    result
+    crate::redact_privacy::scrub_privacy(raw, &[])
 }
 
 fn usage(ctx: &Ctx, reason: &str) -> Fallible {

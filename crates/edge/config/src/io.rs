@@ -238,6 +238,7 @@ fn io_err(path: &Path, error: &std::io::Error) -> Box<dyn timbre_kernel::Failure
     Box::new(ConfigFailure::Invalid {
         file: path.display().to_string(),
         line: None,
+        col: None,
         reason: hide_value(&error.to_string()),
     })
 }
@@ -246,6 +247,7 @@ fn refused(path: &Path, reason: &str) -> Box<dyn timbre_kernel::Failure> {
     Box::new(ConfigFailure::Invalid {
         file: path.display().to_string(),
         line: None,
+        col: None,
         reason: reason.to_owned(),
     })
 }

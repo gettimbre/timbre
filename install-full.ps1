@@ -108,10 +108,19 @@ param(
         $backup = "$Dest.old"
         Copy-Item -Force -Path $Source -Destination $staged
         if (Test-Path $backup) { Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue }
+        $movedOld = $false
         if (Test-Path $Dest) {
             Move-Item -Force -Path $Dest -Destination $backup
+            $movedOld = $true
         }
-        Move-Item -Force -Path $staged -Destination $Dest
+        try {
+            Move-Item -Force -Path $staged -Destination $Dest
+        } catch {
+            if ($movedOld -and (Test-Path $backup) -and -not (Test-Path $Dest)) {
+                Move-Item -Force -Path $backup -Destination $Dest -ErrorAction SilentlyContinue
+            }
+            throw
+        }
         Remove-Item -Force -Path $backup -ErrorAction SilentlyContinue
     }
 
@@ -217,8 +226,17 @@ param(
         $key = $null
         if (Test-Path $config) {
             if ($pluginCount) {
-                Write-Host "`n$config exists and is left as it is. To enable the plugins, add these blocks to it and restart the server:"
-                Write-Host $blocks.ToString()
+                & $server --config $config plugin sync --dir $pluginsDir | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    & $server --config $config plugin verify | Out-Null
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "timbre install: updated plugin pins in $config failed verification"
+                    }
+                    Write-Host "Updated plugin SHA-256 pins in $config (comments and existing settings preserved)"
+                } else {
+                    Write-Host "`n$config exists. Run this command to refresh plugin pins and restart the server:"
+                    Write-Host "  & `"$server`" --config `"$config`" plugin sync --dir `"$pluginsDir`""
+                }
             }
         } elseif ($NoInit) {
             if ($pluginCount) {
@@ -249,12 +267,18 @@ param(
                 if ($line -match '^[A-Za-z0-9_-]{20,}$') { $key = $line }
             }
             if ($pluginCount) {
-                [IO.File]::AppendAllText($config, $blocks.ToString())
-                & $server --config $config plugin verify | Out-Null
-                if ($LASTEXITCODE -ne 0) {
-                    throw "timbre install: generated plugin configuration failed verification"
+                & $server --config $config plugin sync --dir $pluginsDir | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    & $server --config $config plugin verify | Out-Null
+                    if ($LASTEXITCODE -ne 0) {
+                        if ($key) { Write-Host "Device key (save this): $key" }
+                        throw "timbre install: generated plugin configuration failed verification"
+                    }
+                    Write-Host "Synced $pluginCount plugin(s) into $config"
+                } else {
+                    [IO.File]::AppendAllText($config, $blocks.ToString())
+                    Write-Host "Added $pluginCount plugin blocks to $config"
                 }
-                Write-Host "Added $pluginCount plugin blocks to $config"
             }
         }
     } finally {

@@ -160,35 +160,45 @@ pub(crate) fn default_data_dir_from(env: &EnvPaths) -> PathBuf {
 }
 
 /// Render a redacted view of `table` safe for bug reports: sensitive keys
-/// (tokens, secrets, passwords, cookies, keys, proxy URLs, env values) are
-/// replaced with `"[redacted]"` and home prefixes in strings are scrubbed.
+/// (tokens, secrets, passwords, cookies, keys, proxy URLs, env values, plugin
+/// args) and local music paths (`library.roots`, `$HOME`, `/mnt/...`) are
+/// replaced with redacted placeholders.
 pub(crate) fn render_redacted_toml(table: &toml::Table) -> String {
-    let scrubbed = scrub_table(table, false);
+    let scrubbed = scrub_table(table, false, false);
     toml::to_string_pretty(&scrubbed).unwrap_or_else(|_| "# <config unavailable>\n".to_owned())
 }
 
-fn scrub_table(table: &toml::Table, in_env: bool) -> toml::Table {
+fn scrub_table(table: &toml::Table, in_env: bool, in_library: bool) -> toml::Table {
     let mut out = toml::Table::new();
     for (key, value) in table {
         let lower = key.to_ascii_lowercase();
         let child_is_env = in_env || lower == "env";
+        let child_is_library = in_library || lower == "library";
         let sensitive = in_env || is_sensitive_key(&lower);
-        let cleaned = if sensitive && !value.is_table() {
+        let cleaned = if in_library && lower == "roots" {
+            let count = value.as_array().map_or(1, Vec::len);
+            toml::Value::String(format!("[redacted: {count} library root(s)]"))
+        } else if lower == "args" && value.is_array() {
+            let count = value.as_array().map_or(0, Vec::len);
+            toml::Value::String(format!("[redacted: {count} arg(s)]"))
+        } else if sensitive && !value.is_table() {
             toml::Value::String("[redacted]".to_owned())
         } else {
-            scrub_value(value, child_is_env)
+            scrub_value(value, child_is_env, child_is_library)
         };
         out.insert(key.clone(), cleaned);
     }
     out
 }
 
-fn scrub_value(value: &toml::Value, in_env: bool) -> toml::Value {
+fn scrub_value(value: &toml::Value, in_env: bool, in_library: bool) -> toml::Value {
     match value {
-        toml::Value::Table(t) => toml::Value::Table(scrub_table(t, in_env)),
-        toml::Value::Array(arr) => {
-            toml::Value::Array(arr.iter().map(|item| scrub_value(item, in_env)).collect())
-        }
+        toml::Value::Table(t) => toml::Value::Table(scrub_table(t, in_env, in_library)),
+        toml::Value::Array(arr) => toml::Value::Array(
+            arr.iter()
+                .map(|item| scrub_value(item, in_env, in_library))
+                .collect(),
+        ),
         toml::Value::String(s) => toml::Value::String(scrub_string(s)),
         other => other.clone(),
     }
@@ -210,6 +220,7 @@ fn is_sensitive_key(lower: &str) -> bool {
         "email",
         "key_file",
         "private_key",
+        "username",
     ];
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
@@ -217,16 +228,21 @@ fn is_sensitive_key(lower: &str) -> bool {
 fn scrub_string(raw: &str) -> String {
     let mut out = raw.to_owned();
     if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
+        && home.trim_end_matches('/').len() >= 4
         && out.contains(&home)
     {
         out = out.replace(&home, "~");
     }
     if let Ok(user_profile) = std::env::var("USERPROFILE")
-        && !user_profile.is_empty()
+        && user_profile.trim_end_matches(['/', '\\']).len() >= 4
         && out.contains(&user_profile)
     {
         out = out.replace(&user_profile, "~");
+    }
+    for mount in ["/mnt/", "/media/", "/Volumes/", "/run/media/"] {
+        if out.starts_with(mount) {
+            return "[redacted-path]".to_owned();
+        }
     }
     if out.contains("://") && out.contains('@') {
         return "[redacted-url]".to_owned();

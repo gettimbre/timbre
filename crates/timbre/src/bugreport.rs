@@ -2,18 +2,24 @@
 //! bundle (versions, environment summary, `doctor` checks, scrubbed config,
 //! and server/desktop log tails) plus a pre-filled GitHub Issue URL.
 
+use crate::ConfigDiagnosticError;
 use crate::doctor;
 use crate::failures::TimbreFailure;
 use crate::log_events::USAGE;
-use crate::logs::{
-    read_tail_lines, redact_log_line, resolve_desktop_log_path, resolve_server_log_path,
-};
+use crate::logs::{read_tail_lines, resolve_desktop_log_path, resolve_server_log_path};
+use crate::redact_privacy::scrub_privacy;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use timbre_edge_config::{Config, ServerSection};
+use timbre_edge_config::{Config, ServerSection, serde};
 use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, log};
+
+#[derive(Default, serde::Deserialize)]
+#[serde(crate = "timbre_edge_config::serde", default)]
+struct LibraryRootsSection {
+    roots: Vec<String>,
+}
 
 const REPORT_LOG_LINES: usize = 100;
 const ISSUE_BASE_URL: &str = "https://github.com/gettimbre/timbre/issues/new";
@@ -90,6 +96,10 @@ fn default_output_path(ctx: &Ctx) -> PathBuf {
 }
 
 fn build_redacted_report(ctx: &Ctx) -> String {
+    let extra_roots: Vec<String> = ctx
+        .resource::<Config>()
+        .and_then(|c| c.section::<LibraryRootsSection>("library").ok())
+        .map_or_default(|s| s.roots);
     let mut out = String::with_capacity(4096);
     let version = env!("CARGO_PKG_VERSION");
     let _ = writeln!(out, "# Timbre Redacted Bug Report");
@@ -115,27 +125,43 @@ fn build_redacted_report(ctx: &Ctx) -> String {
 
     let _ = writeln!(out, "## Doctor");
     let checks = doctor::collect_checks(ctx);
-    let _ = writeln!(out, "{}", redact_log_line(&doctor::render_json(&checks)));
+    let _ = writeln!(
+        out,
+        "{}",
+        scrub_privacy(&doctor::render_json(&checks), &extra_roots)
+    );
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Redacted Configuration");
-    if let Some(cfg) = ctx.resource::<Config>() {
+    if let Some(err) = ctx.resource::<ConfigDiagnosticError>() {
+        let _ = writeln!(out, "error: {}", scrub_privacy(&err.0, &extra_roots));
+    } else if let Some(cfg) = ctx.resource::<Config>() {
         let _ = writeln!(out, "source: {}", cfg.source());
         let scrubbed = cfg.redacted_toml();
         for line in scrubbed.lines() {
-            let _ = writeln!(out, "{}", redact_log_line(line));
+            let _ = writeln!(out, "{}", scrub_privacy(line, &extra_roots));
         }
     } else {
         let _ = writeln!(out, "(no config loaded)");
     }
     let _ = writeln!(out);
 
-    append_log_section(&mut out, "Server Log (tail)", &resolve_server_log_path(ctx));
-    append_log_section(&mut out, "Desktop Log (tail)", &resolve_desktop_log_path());
+    append_log_section(
+        &mut out,
+        "Server Log (tail)",
+        &resolve_server_log_path(ctx),
+        &extra_roots,
+    );
+    append_log_section(
+        &mut out,
+        "Desktop Log (tail)",
+        &resolve_desktop_log_path(),
+        &extra_roots,
+    );
     out
 }
 
-fn append_log_section(out: &mut String, title: &str, path: &Path) {
+fn append_log_section(out: &mut String, title: &str, path: &Path, extra_roots: &[String]) {
     let _ = writeln!(out, "## {title}");
     if !path.is_file() {
         let _ = writeln!(out, "(log file not present)");
@@ -148,7 +174,7 @@ fn append_log_section(out: &mut String, title: &str, path: &Path) {
         }
         Ok(lines) => {
             for line in lines {
-                let _ = writeln!(out, "{}", redact_log_line(&line));
+                let _ = writeln!(out, "{}", scrub_privacy(&line, extra_roots));
             }
         }
         Err(_) => {
@@ -178,6 +204,16 @@ fn write_private(path: &Path, bytes: &[u8]) -> Fallible {
             reason: format!("{}: {err}", path.display()),
         }) as Box<dyn Failure>
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|err| {
+                Box::new(TimbreFailure::DataDir {
+                    reason: format!("{}: {err}", path.display()),
+                }) as Box<dyn Failure>
+            })?;
+    }
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|err| {

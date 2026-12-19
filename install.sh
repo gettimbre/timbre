@@ -66,7 +66,7 @@ elif command -v wget >/dev/null 2>&1; then
     }
     resolve_latest_redirect() {
         url=$(wget --max-redirect=5 --spider -S "https://github.com/$1/releases/latest" 2>&1 |
-            sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*\([^[:space:]\r]*\).*/\1/p' | tail -n 1)
+            awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); loc = $2 } END { print loc }')
         case "$url" in
             */releases/tag/*) printf '%s\n' "${url##*/releases/tag/}" ;;
         esac
@@ -87,6 +87,7 @@ tmp=$(mktemp -d 2>/dev/null || mktemp -d -t timbre)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 version=${TIMBRE_VERSION:-}
+case "$version" in "" | v*) ;; *) version=v$version ;; esac
 if [ -z "$version" ]; then
     if fetch_api "https://api.github.com/repos/$repo/releases/latest" "$tmp/latest.json"; then
         version=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)

@@ -23,7 +23,7 @@ use timbre_kernel::{Ctx, Failure, Fallible, log};
 pub(super) const SEARCH_LIMIT: usize = 10;
 /// One slow provider must not hold playback for long while still letting
 /// anonymous sources warm up on cold fallback searches.
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const SEARCH_TIMEOUT: Duration = Duration::from_secs(6);
 /// Tighter budget when proactively checking a higher-priority lossless source.
 const PREFERRED_SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Best-scored candidates of one provider whose stream is probed.
@@ -72,7 +72,7 @@ pub(super) async fn resolve_preferred(
     Ok(first_in_order(searches).await.ok())
 }
 
-fn search_queries(facts: &TrackFacts) -> Vec<SearchQuery> {
+pub(super) fn search_queries(facts: &TrackFacts) -> Vec<SearchQuery> {
     facts
         .queries()
         .into_iter()
@@ -144,7 +144,7 @@ fn unresolved(ctx: &Ctx, track: &EntityRef, misses: &[String]) {
 
 /// Metadata of `track` from memory, then stored entities, then the
 /// provider's own metadata call.
-async fn track_facts(
+pub(super) async fn track_facts(
     core: &Arc<ProvidersCore>,
     ctx: &Ctx,
     user: &UserName,
@@ -259,7 +259,7 @@ async fn from_providers(
     Err(misses)
 }
 
-async fn from_provider(
+pub(super) async fn from_provider(
     core: &Arc<ProvidersCore>,
     ctx: &Ctx,
     user: &UserName,

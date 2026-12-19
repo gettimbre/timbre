@@ -196,7 +196,7 @@ fn init_bootstraps_admin_ignoring_env_overrides_and_broken_cwd_config() {
     // A broken CWD `./timbre.toml` must never stop `timbre init`.
     std::fs::write(dir.0.join("timbre.toml"), "[broken = =").expect("broken cwd toml");
 
-    let (help_lines, _) = run_bin(&dir.0, &["--config", "absent.toml", "help"]);
+    let (help_lines, _) = run_bin(&dir.0, &["--help"]);
     let has_auth = help_lines.join("\n").contains("user add");
     let admin_cfg = dir.0.join("admin.toml");
     let admin_data = dir.0.join("data-admin");

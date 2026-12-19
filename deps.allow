@@ -5,6 +5,7 @@ ra-ap-rustc_lexer the lexer of rustc itself, so xtask reads Rust source exactly 
 serde_json reads cargo metadata in xtask, reads release answers and writes the update cache and status in edge/release, encodes typed catalog values for SQLite, serializes OpenSubsonic JSON in edge/subsonic and frames provider RPCs in edge/plugin
 serde derives edge configuration, the update cache in edge/release, persisted native tag data and OpenSubsonic wire models in edge/subsonic
 toml the config file format: it keeps a value tree, so environment overrides merge before deserialization, and edge/release proves a plugin pin rewrite changed nothing else
+toml_edit comment- and layout-preserving TOML document edits for `timbre plugin sync|enable|disable` in edge/release
 tokio the multi-thread executor behind the serving runtime, its timers and its signals, and the current-thread runtime edge/release drives its fetches on
 hyper the HTTP/1.1 and HTTP/2 server implementation edge/http drives and the HTTP/1.1 client over pinned sockets in edge/fetch
 hyper-util the auto protocol-selection server connection and tokio glue for hyper

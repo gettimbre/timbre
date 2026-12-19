@@ -1,18 +1,83 @@
 //! Playback source resolution and preview-status metadata for `/api/v1/stream`.
 
 use crate::profile;
+use crate::support::ApiError;
 use std::time::Duration;
 use timbre_edge_api::convert::stream_decision_wire;
 use timbre_edge_api::envelope::json_ok;
 use timbre_kernel::Ctx;
 use timbre_kernel::catalog::{Catalog, MediaSource};
-use timbre_kernel::entity::{EntityKind, EntityRef};
+use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
 use timbre_kernel::http::Response;
 use timbre_kernel::media::PlaybackDecision;
-use timbre_kernel::providers::{FallbackTarget, PlaybackFallback, Providers, ResolvedFallback};
+use timbre_kernel::providers::{
+    FallbackTarget, LIBRARY_SOURCE, PlaybackFallback, Providers, ResolvedFallback,
+};
 
 pub(crate) fn preview_header_value(is_preview: bool) -> &'static [u8] {
     if is_preview { b"true" } else { b"false" }
+}
+
+/// Resolve an explicit `?prefer_provider=<p>` override into the effective track
+/// wire id and `X-Timbre-Playback-Source` label.
+pub(crate) async fn resolve_prefer_provider(
+    ctx: &Ctx,
+    id: &str,
+    prefer: &str,
+) -> Result<(String, String), ApiError> {
+    let trimmed = prefer.trim();
+    let is_local_req =
+        trimmed.eq_ignore_ascii_case(LIBRARY_SOURCE) || trimmed.eq_ignore_ascii_case("local");
+    if !is_local_req && ProviderId::parse(trimmed).is_err() {
+        return Err(ApiError::invalid_param(
+            "Query parameter `prefer_provider` is not a valid provider id.",
+        ));
+    }
+    let Some(user) = ctx.principal().map(|p| p.user().clone()) else {
+        return Err(ApiError::unavailable(
+            "Authentication is required to select a playback provider.",
+        ));
+    };
+    let Some(fallback) = ctx.ports().get::<dyn PlaybackFallback>() else {
+        return Err(ApiError::unavailable(
+            "Provider switching is not enabled on this server.",
+        ));
+    };
+    let track = EntityRef::parse_wire(EntityKind::Track, id)
+        .or_else(|_| EntityRef::local(EntityKind::Track, id))
+        .map_err(|_| ApiError::invalid_param("Invalid track identifier."))?;
+    let found = fallback
+        .select_source(ctx, &user, &track, trimmed)
+        .await
+        .map_err(ApiError::Domain)?;
+    let Some(resolved) = found else {
+        return Err(ApiError::not_found(
+            "This track was not found on the selected provider.",
+        ));
+    };
+    let label = resolved.source_label().to_owned();
+    let effective_id = match resolved.target {
+        FallbackTarget::Library { track_id } => track_id,
+        FallbackTarget::Remote { track } => track.encode_wire(),
+    };
+    Ok((effective_id, label))
+}
+
+/// Optional `?prefer_provider=<p>` resolution for `/api/v1/stream/{id}`.
+pub(crate) async fn resolve_optional_prefer(
+    ctx: &Ctx,
+    req: &timbre_kernel::http::Request,
+    id: &str,
+) -> Result<(String, Option<String>), ApiError> {
+    let prefer = timbre_edge_api::params::opt_str(req, "prefer_provider")
+        .map_err(ApiError::from)?
+        .map(str::to_owned);
+    match prefer.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(p) => resolve_prefer_provider(ctx, id, p)
+            .await
+            .map(|(resolved_id, label)| (resolved_id, Some(label))),
+        None => Ok((id.to_owned(), None)),
+    }
 }
 
 fn cached_fallback(ctx: &Ctx, track: &EntityRef) -> Option<ResolvedFallback> {
@@ -23,11 +88,21 @@ fn cached_fallback(ctx: &Ctx, track: &EntityRef) -> Option<ResolvedFallback> {
 }
 
 /// Attach `X-Timbre-Playback-Source` (when substituted by Smart Source Resolver,
-/// fallback, or a linked local copy) and `X-Timbre-Is-Preview` to a successful
-/// stream `GET`/`HEAD` response.
-pub(crate) async fn apply_playback_headers(ctx: &Ctx, id: &str, response: Response) -> Response {
+/// fallback, explicit `prefer_provider`, or a linked local copy) and
+/// `X-Timbre-Is-Preview` to a successful stream `GET`/`HEAD` response.
+pub(crate) async fn apply_playback_headers(
+    ctx: &Ctx,
+    id: &str,
+    forced_source: Option<&str>,
+    response: Response,
+) -> Response {
     if response.status >= 400 {
         return response;
+    }
+    if let Some(source) = forced_source {
+        return response
+            .with_header("x-timbre-playback-source", source.as_bytes())
+            .with_header("x-timbre-is-preview", b"false");
     }
     let Ok(track) = EntityRef::parse_wire(EntityKind::Track, id) else {
         return response.with_header("x-timbre-is-preview", b"false");

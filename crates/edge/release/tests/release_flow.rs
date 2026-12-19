@@ -42,7 +42,9 @@ fn an_unchanged_answer_costs_a_304_and_requests_carry_nothing_but_fixed_headers(
         first,
         Latest::Found {
             version: v("0.1.5"),
-            etag: Some("\"abc\"".to_owned())
+            etag: Some("\"abc\"".to_owned()),
+            release_notes: None,
+            published_at: None,
         }
     );
     let second = client
@@ -93,7 +95,9 @@ fn a_rate_limited_api_falls_back_to_the_release_page_redirect() {
         found,
         Latest::Found {
             version: v("0.1.3"),
-            etag: None
+            etag: None,
+            release_notes: None,
+            published_at: None,
         }
     );
     let methods: Vec<String> = server

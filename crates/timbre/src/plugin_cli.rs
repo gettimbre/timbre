@@ -4,63 +4,16 @@
 
 use crate::failures::TimbreFailure;
 use crate::log_events::USAGE;
+pub(crate) use crate::plugin_inspect::{ConfiguredPlugin, PinState, inspect_configured};
 use crate::status::json_str;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use timbre_edge_config::{Config, ServerSection, serde};
+use std::sync::Arc;
+use timbre_edge_config::{Config, ServerSection};
 use timbre_edge_release::{
-    discover_plugin_binaries, plugin_binary, set_plugin_enabled_in_toml, sha256_file,
-    sync_plugins_in_toml,
+    discover_plugin_binaries, discover_plugin_binaries_detailed, render_synced_plugins_toml,
+    set_plugin_enabled_in_toml, write_atomic,
 };
-use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, log};
-
-#[derive(Default, serde::Deserialize)]
-#[serde(crate = "timbre_edge_config::serde", default)]
-pub(crate) struct ProvidersFileSection {
-    pub(crate) plugins: BTreeMap<String, PluginFileEntry>,
-}
-
-#[derive(Clone, Default, serde::Deserialize)]
-#[serde(crate = "timbre_edge_config::serde", default)]
-pub(crate) struct PluginFileEntry {
-    pub(crate) enabled: Option<bool>,
-    pub(crate) binary: String,
-    pub(crate) sha256: String,
-}
-
-impl PluginFileEntry {
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(true)
-    }
-}
-
-/// Configured plugin snapshot inspected by `plugin`, `doctor`, and `status`.
-pub(crate) struct ConfiguredPlugin {
-    pub(crate) id: String,
-    pub(crate) enabled: bool,
-    pub(crate) binary: PathBuf,
-    pub(crate) pinned_sha256: String,
-    pub(crate) state: PinState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PinState {
-    Ok,
-    MissingBinary,
-    Mismatch { actual: String },
-    Error(String),
-}
-
-impl PinState {
-    pub(crate) const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::MissingBinary => "missing",
-            Self::Mismatch { .. } => "mismatch",
-            Self::Error(_) => "error",
-        }
-    }
-}
+use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, LogFilter, Logger, ThreadRuntime, log};
 
 pub(crate) fn run(ctx: Ctx, rest: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move { execute(&ctx, &rest) })
@@ -90,154 +43,112 @@ fn execute(ctx: &Ctx, rest: &[String]) -> Fallible {
 }
 
 fn print_help(ctx: &Ctx) -> Fallible {
-    ctx.say(format_args!(
-        "usage: timbre plugin <list|sync|verify|enable|disable> [args]"
-    ))?;
-    ctx.say(format_args!(
-        "  list [--json]                list configured and discovered plugins"
-    ))?;
-    ctx.say(format_args!(
-        "  sync [--dir <path>] [--dry-run]  discover binaries and pin SHA-256 in timbre.toml"
-    ))?;
-    ctx.say(format_args!(
-        "  verify                       verify every configured plugin binary SHA-256"
-    ))?;
-    ctx.say(format_args!(
-        "  enable <id>                  enable a configured plugin in timbre.toml"
-    ))?;
-    ctx.say(format_args!(
-        "  disable <id>                 disable a configured plugin in timbre.toml"
-    ))?;
+    for line in [
+        "usage: timbre plugin <list|sync|verify|enable|disable> [args]",
+        "  list [--json]                     list configured and discovered plugins",
+        "  sync [--dir <path>] [--dry-run]   discover binaries and pin SHA-256 in timbre.toml",
+        "  verify                            verify every configured plugin binary SHA-256",
+        "  enable <id>                       enable a configured plugin in timbre.toml",
+        "  disable <id>                      disable a configured plugin in timbre.toml",
+    ] {
+        ctx.say(format_args!("{line}"))?;
+    }
     Ok(())
 }
 
 fn print_sub_help(ctx: &Ctx, verb: &str) -> Fallible {
-    match verb {
-        "list" => ctx.say(format_args!("usage: timbre plugin list [--json]")),
-        "sync" => ctx.say(format_args!(
-            "usage: timbre plugin sync [--dir <path>] [--dry-run]"
-        )),
-        "verify" => ctx.say(format_args!("usage: timbre plugin verify")),
-        "enable" => ctx.say(format_args!("usage: timbre plugin enable <id>")),
-        "disable" => ctx.say(format_args!("usage: timbre plugin disable <id>")),
-        _ => print_help(ctx),
-    }
-}
-
-pub(crate) fn inspect_configured(ctx: &Ctx) -> Vec<ConfiguredPlugin> {
-    let Some(cfg) = ctx.resource::<Config>() else {
-        return Vec::new();
+    let line = match verb {
+        "list" => "usage: timbre plugin list [--json]",
+        "sync" => "usage: timbre plugin sync [--dir <path>] [--dry-run]",
+        "verify" => "usage: timbre plugin verify",
+        "enable" => "usage: timbre plugin enable <id>",
+        "disable" => "usage: timbre plugin disable <id>",
+        _ => return print_help(ctx),
     };
-    let section: ProvidersFileSection = cfg.section("providers").unwrap_or_default();
-    let cfg_dir = cfg.path().and_then(Path::parent);
-    let mut out = Vec::new();
-    for (id, entry) in section.plugins {
-        let resolved =
-            plugin_binary(cfg_dir, &entry.binary).unwrap_or_else(|_| PathBuf::from(&entry.binary));
-        let state = if resolved.is_file() {
-            match sha256_file(&resolved) {
-                Ok(actual) if actual.eq_ignore_ascii_case(entry.sha256.trim()) => PinState::Ok,
-                Ok(actual) => PinState::Mismatch { actual },
-                Err(err) => PinState::Error(err.public_message().to_owned()),
-            }
-        } else {
-            PinState::MissingBinary
-        };
-        out.push(ConfiguredPlugin {
-            id,
-            enabled: entry.is_enabled(),
-            binary: resolved,
-            pinned_sha256: entry.sha256,
-            state,
-        });
-    }
-    out
+    ctx.say(format_args!("{line}"))
 }
 
 pub(crate) fn default_plugin_dirs(ctx: &Ctx, extra_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let mut push_unique = |path: PathBuf| {
-        if !path.as_os_str().is_empty() && !dirs.contains(&path) {
-            dirs.push(path);
+    let mut push = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+            dirs.push(p);
         }
     };
     if let Some(dir) = extra_dir {
-        push_unique(dir.to_path_buf());
+        push(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
     }
-    for plugin in inspect_configured(ctx) {
-        if let Some(parent) = plugin.binary.parent() {
-            push_unique(parent.to_path_buf());
+    for p in inspect_configured(ctx) {
+        if let Some(parent) = p.binary.parent() {
+            push(parent.to_path_buf());
         }
     }
     if let Some(cfg) = ctx.resource::<Config>() {
         if let Ok(server) = cfg.section::<ServerSection>("server") {
-            push_unique(PathBuf::from(&server.data_dir).join("plugins"));
-            push_unique(PathBuf::from(&server.data_dir).join("providers"));
+            let d = PathBuf::from(&server.data_dir);
+            push(d.join("plugins"));
+            push(d.join("providers"));
         }
         if let Some(parent) = cfg.path().and_then(Path::parent) {
-            push_unique(parent.join("plugins"));
-            push_unique(parent.join("providers"));
+            push(parent.join("plugins"));
+            push(parent.join("providers"));
         }
     }
-    push_unique(timbre_edge_config::default_data_dir().join("plugins"));
-    push_unique(timbre_edge_config::default_data_dir().join("providers"));
+    let def = timbre_edge_config::default_data_dir();
+    push(def.join("plugins"));
+    push(def.join("providers"));
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
-        push_unique(exe_dir.join("providers"));
-        push_unique(exe_dir.to_path_buf());
+        push(exe_dir.join("providers"));
+        push(exe_dir.to_path_buf());
     }
     dirs
 }
 
 fn cmd_list(ctx: &Ctx, args: &[String]) -> Fallible {
-    let mut json = false;
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            other => {
-                return usage(
-                    ctx,
-                    &format!("unknown argument `{other}` for `plugin list`"),
-                );
-            }
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        [other, ..] => {
+            return usage(
+                ctx,
+                &format!("unknown argument `{other}` for `plugin list`"),
+            );
         }
-    }
+    };
     let configured = inspect_configured(ctx);
-    let dirs = default_plugin_dirs(ctx, None);
-    let discovered = discover_plugin_binaries(&dirs);
-    let unconfigured: Vec<(String, PathBuf)> = discovered
-        .into_iter()
-        .filter(|(id, _)| !configured.iter().any(|c| c.id == *id))
-        .collect();
-
+    let unconfigured: Vec<(String, PathBuf)> =
+        discover_plugin_binaries(&default_plugin_dirs(ctx, None))
+            .into_iter()
+            .filter(|(id, _)| !configured.iter().any(|c| c.id == *id))
+            .collect();
     if json {
-        let mut items = Vec::new();
-        for p in &configured {
-            items.push(format!(
-                "{{\"id\":{},\"configured\":true,\"enabled\":{},\"status\":{},\"binary\":{}}}",
-                json_str(&p.id),
-                p.enabled,
-                json_str(p.state.as_str()),
-                json_str(&p.binary.display().to_string()),
-            ));
-        }
-        for (id, path) in &unconfigured {
-            items.push(format!(
+        let mut items: Vec<String> = configured
+            .iter()
+            .map(|p| {
+                format!(
+                    "{{\"id\":{},\"configured\":true,\"enabled\":{},\"status\":{},\"binary\":{}}}",
+                    json_str(&p.id),
+                    p.enabled,
+                    json_str(p.state.as_str()),
+                    json_str(&p.binary.display().to_string()),
+                )
+            })
+            .collect();
+        items.extend(unconfigured.iter().map(|(id, path)| {
+            format!(
                 "{{\"id\":{},\"configured\":false,\"enabled\":false,\"status\":\"unconfigured\",\"binary\":{}}}",
                 json_str(id),
                 json_str(&path.display().to_string()),
-            ));
-        }
-        ctx.say(format_args!("{{\"plugins\":[{}]}}", items.join(",")))?;
-        return Ok(());
+            )
+        }));
+        return ctx.say(format_args!("{{\"plugins\":[{}]}}", items.join(",")));
     }
-
     if configured.is_empty() && unconfigured.is_empty() {
-        ctx.say(format_args!(
+        return ctx.say(format_args!(
             "No provider plugins configured or found in plugin directories."
-        ))?;
-        return Ok(());
+        ));
     }
     for p in &configured {
         let mode = if p.enabled { "enabled" } else { "disabled" };
@@ -261,6 +172,19 @@ fn cmd_list(ctx: &Ctx, args: &[String]) -> Fallible {
     Ok(())
 }
 
+fn require_config_path(ctx: &Ctx) -> Fallible<PathBuf> {
+    if let Some(p) = ctx
+        .resource::<Config>()
+        .and_then(|c| c.path().map(Path::to_path_buf))
+    {
+        return Ok(p);
+    }
+    ctx.say(format_args!(
+        "No config file found; run `timbre init` first or pass `--config <path>`."
+    ))?;
+    Err(Box::new(TimbreFailure::Reported))
+}
+
 fn cmd_sync(ctx: &Ctx, args: &[String]) -> Fallible {
     let mut custom_dir: Option<PathBuf> = None;
     let mut dry_run = false;
@@ -282,47 +206,65 @@ fn cmd_sync(ctx: &Ctx, args: &[String]) -> Fallible {
             }
         }
     }
-    let Some(config_path) = ctx
-        .resource::<Config>()
-        .and_then(|c| c.path().map(Path::to_path_buf))
-    else {
-        ctx.say(format_args!(
-            "No config file found; run `timbre init` first or pass `--config <path>`."
-        ))?;
-        return Err(Box::new(TimbreFailure::Reported));
-    };
+    let config_path = require_config_path(ctx)?;
     let dirs = default_plugin_dirs(ctx, custom_dir.as_deref());
-    let discovered = discover_plugin_binaries(&dirs);
-    if discovered.is_empty() {
+    let report = discover_plugin_binaries_detailed(&dirs);
+    for (name, _) in &report.skipped {
         ctx.say(format_args!(
-            "No provider-* plugin binaries found (searched: {}).",
-            dirs.iter()
-                .map(|d| d.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "skipped  {name} (invalid or backup plugin filename)"
         ))?;
-        return Ok(());
     }
-    let summary = sync_plugins_in_toml(&config_path, &discovered, dry_run)?;
+    if report.found.is_empty() {
+        let searched = dirs
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return ctx.say(format_args!(
+            "No valid provider-* plugin binaries found (searched: {searched})."
+        ));
+    }
+    let current = std::fs::read_to_string(&config_path).map_err(|err| {
+        Box::new(TimbreFailure::DataDir {
+            reason: format!("{}: {err}", config_path.display()),
+        }) as Box<dyn Failure>
+    })?;
+    let (rendered, summary) = render_synced_plugins_toml(&current, &report.found)?;
+    validate_synced_config(&config_path, &rendered)?;
+    if !dry_run && (!summary.added.is_empty() || !summary.updated.is_empty()) {
+        write_atomic(&config_path, rendered.as_bytes())?;
+    }
     let prefix = if dry_run { "[dry-run] " } else { "" };
-    for id in &summary.added {
-        ctx.say(format_args!("{prefix}added    {id}"))?;
-    }
-    for id in &summary.updated {
-        ctx.say(format_args!("{prefix}updated  {id}"))?;
-    }
-    for id in &summary.unchanged {
-        ctx.say(format_args!("{prefix}ok       {id} (pin unchanged)"))?;
+    for (tag, ids) in [
+        ("added   ", &summary.added),
+        ("updated ", &summary.updated),
+        ("ok      ", &summary.unchanged),
+    ] {
+        for id in ids {
+            ctx.say(format_args!("{prefix}{tag} {id}"))?;
+        }
     }
     ctx.say(format_args!(
         "{prefix}Synced {} plugin(s) in {} ({} added, {} updated, {} unchanged).",
-        discovered.len(),
+        report.found.len(),
         config_path.display(),
         summary.added.len(),
         summary.updated.len(),
         summary.unchanged.len(),
-    ))?;
-    Ok(())
+    ))
+}
+
+fn validate_synced_config(config_path: &Path, rendered: &str) -> Fallible {
+    let candidate = Config::parse_str_without_env(&config_path.display().to_string(), rendered)?;
+    let mut registry = crate::modules::registry()?;
+    crate::commands::register(&mut registry)?;
+    let resources = crate::runtime_resources(candidate)?;
+    let kernel = registry.finish_with_resources(
+        Logger::stdout(LogFilter::parse("error").unwrap_or_default()),
+        Arc::new(ThreadRuntime::new()),
+        resources,
+    );
+    kernel.check_config()
 }
 
 fn cmd_verify(ctx: &Ctx, args: &[String]) -> Fallible {
@@ -334,39 +276,37 @@ fn cmd_verify(ctx: &Ctx, args: &[String]) -> Fallible {
     }
     let configured = inspect_configured(ctx);
     if configured.is_empty() {
-        ctx.say(format_args!("No provider plugins configured."))?;
-        return Ok(());
+        return ctx.say(format_args!("No provider plugins configured."));
     }
     let mut failures = 0_usize;
     for p in &configured {
-        match &p.state {
-            PinState::Ok => {
-                ctx.say(format_args!("ok       {:12} {}", p.id, p.binary.display()))?;
-            }
+        let line = match &p.state {
+            PinState::Ok => format!("ok       {:12} {}", p.id, p.binary.display()),
             PinState::MissingBinary => {
                 failures += 1;
-                ctx.say(format_args!(
+                format!(
                     "fail     {:12} binary not found at {}",
                     p.id,
                     p.binary.display()
-                ))?;
+                )
             }
             PinState::Mismatch { actual } => {
                 failures += 1;
-                ctx.say(format_args!(
-                    "fail     {:12} sha256 mismatch (expected={}, actual={})",
-                    p.id, p.pinned_sha256, actual
-                ))?;
+                format!(
+                    "fail     {:12} sha256 mismatch (expected={}, actual={actual})",
+                    p.id, p.pinned_sha256
+                )
             }
             PinState::Error(msg) => {
                 failures += 1;
-                ctx.say(format_args!("fail     {:12} {msg}", p.id))?;
+                format!("fail     {:12} {msg}", p.id)
             }
-        }
+        };
+        ctx.say(format_args!("{line}"))?;
     }
     if failures > 0 {
         ctx.say(format_args!(
-            "fix: run `timbre plugin sync` to refresh SHA-256 pins in timbre.toml."
+            "fix: reinstall the plugin or run `timbre plugin sync` to refresh SHA-256 pins in timbre.toml."
         ))?;
         return Err(Box::new(TimbreFailure::Reported));
     }
@@ -378,15 +318,7 @@ fn cmd_toggle(ctx: &Ctx, args: &[String], enabled: bool) -> Fallible {
     let [id] = args else {
         return usage(ctx, &format!("usage: timbre plugin {verb} <id>"));
     };
-    let Some(config_path) = ctx
-        .resource::<Config>()
-        .and_then(|c| c.path().map(Path::to_path_buf))
-    else {
-        ctx.say(format_args!(
-            "No config file found; run `timbre init` first or pass `--config <path>`."
-        ))?;
-        return Err(Box::new(TimbreFailure::Reported));
-    };
+    let config_path = require_config_path(ctx)?;
     if !set_plugin_enabled_in_toml(&config_path, id, enabled)? {
         ctx.say(format_args!(
             "Plugin `{id}` is not configured in {}; run `timbre plugin list`.",
@@ -398,8 +330,7 @@ fn cmd_toggle(ctx: &Ctx, args: &[String], enabled: bool) -> Fallible {
     ctx.say(format_args!(
         "Plugin `{id}` {state} in {}. Restart the server to apply.",
         config_path.display()
-    ))?;
-    Ok(())
+    ))
 }
 
 fn usage(ctx: &Ctx, reason: &str) -> Fallible {
