@@ -8,7 +8,7 @@ members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/
 exclude = ["fuzz", "plugin-sdk"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
