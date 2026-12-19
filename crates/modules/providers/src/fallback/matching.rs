@@ -212,7 +212,16 @@ pub(crate) fn assess(source: &TrackFacts, candidate: &Candidate<'_>) -> Option<V
             }
         }
     }
-    let artist_known = artist_known?;
+    let Some(artist_known) = artist_known else {
+        return super::cross_script::match_cross_script(
+            &source.title,
+            source.artist.as_deref(),
+            source.duration_ms,
+            candidate.title,
+            candidate.artist,
+            candidate.duration_ms,
+        );
+    };
 
     let closeness = match (source.duration_ms, candidate.duration_ms) {
         (Some(src), Some(cand)) => {

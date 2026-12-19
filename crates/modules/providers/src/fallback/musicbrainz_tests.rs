@@ -176,3 +176,191 @@ fn cross_script_match_accepts_exact_cjk_track_and_rejects_variants_or_bad_durati
         None
     );
 }
+
+#[test]
+fn parses_deezer_isrc_response_and_rejects_errors() {
+    let ok = br#"{
+      "id": 123456,
+      "title": "Boys Come Back To Me",
+      "duration": 388,
+      "artist": { "id": 789, "name": "\u3084\u304f\u3057\u307e\u308b\u3048\u3064\u3053" }
+    }"#;
+    assert_eq!(
+        crate::fallback::deezer::parse_isrc_track(ok),
+        vec![MbCredit {
+            artist: "やくしまるえつこ".to_owned(),
+            title: "Boys Come Back To Me".to_owned(),
+        }]
+    );
+    let err = br#"{"error":{"type":"DataException","message":"no data","code":800}}"#;
+    assert_eq!(crate::fallback::deezer::parse_isrc_track(err), []);
+    assert_eq!(crate::fallback::deezer::parse_isrc_track(b"{bad"), []);
+}
+
+#[test]
+fn single_flight_coalesces_concurrent_isrc_lookups() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use timbre_edge_runtime::TokioRuntime;
+    use timbre_kernel::{LogFilter, Logger, Registry, Runtime};
+
+    static TEST_PACER: AsyncPacer = AsyncPacer::new();
+
+    TokioRuntime::block_on(async {
+        let runtime = TokioRuntime::current();
+        let kernel = Registry::new().finish(
+            Logger::stdout(LogFilter::default()),
+            runtime as Arc<dyn Runtime>,
+        );
+        let ctx = Ctx::root(&kernel);
+        let cache = MusicBrainzCache::default();
+
+        let mb_calls = Arc::new(AtomicUsize::new(0));
+        let dz_calls = Arc::new(AtomicUsize::new(0));
+        let c1 = Arc::clone(&mb_calls);
+        let d1 = Arc::clone(&dz_calls);
+        let f1 = cache.lookup_with(
+            &ctx,
+            "JPM571000015",
+            &TEST_PACER,
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+            move |ctx, _| {
+                let c = Arc::clone(&c1);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    ctx.sleep(Duration::from_millis(30)).await;
+                    (
+                        vec![MbCredit {
+                            artist: "やくしまるえつこ".to_owned(),
+                            title: "Boys Come Back To Me".to_owned(),
+                        }],
+                        200,
+                    )
+                }
+            },
+            move |_, _| {
+                let d = Arc::clone(&d1);
+                async move {
+                    d.fetch_add(1, Ordering::SeqCst);
+                    (Vec::new(), 404)
+                }
+            },
+        );
+        let c2 = Arc::clone(&mb_calls);
+        let d2 = Arc::clone(&dz_calls);
+        let f2 = cache.lookup_with(
+            &ctx,
+            "JPM571000015",
+            &TEST_PACER,
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+            move |_, _| {
+                let c = Arc::clone(&c2);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (Vec::new(), 503)
+                }
+            },
+            move |_, _| {
+                let d = Arc::clone(&d2);
+                async move {
+                    d.fetch_add(1, Ordering::SeqCst);
+                    (Vec::new(), 404)
+                }
+            },
+        );
+        let (r1, r2) = (f1.await, f2.await);
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1, r2);
+        assert_eq!(mb_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(dz_calls.load(Ordering::SeqCst), 0);
+    })
+    .expect("tokio");
+}
+
+#[test]
+fn status_503_retries_once_uses_deezer_fallback_and_skips_empty_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use timbre_edge_runtime::TokioRuntime;
+    use timbre_kernel::{LogFilter, Logger, Registry, Runtime};
+
+    static TEST_PACER: AsyncPacer = AsyncPacer::new();
+
+    TokioRuntime::block_on(async {
+        let runtime = TokioRuntime::current();
+        let kernel = Registry::new().finish(
+            Logger::stdout(LogFilter::default()),
+            runtime as Arc<dyn Runtime>,
+        );
+        let ctx = Ctx::root(&kernel);
+        let cache = MusicBrainzCache::default();
+
+        // Repeated 503 retries once, calls Deezer fallback, and does not cache empty 503.
+        let retry_calls = Arc::new(AtomicUsize::new(0));
+        let dz_fallback_calls = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let rc = Arc::clone(&retry_calls);
+            let dc = Arc::clone(&dz_fallback_calls);
+            let out = cache
+                .lookup_with(
+                    &ctx,
+                    "USABC2600099",
+                    &TEST_PACER,
+                    Duration::from_millis(5),
+                    Duration::from_millis(5),
+                    move |_, _| {
+                        let rc = Arc::clone(&rc);
+                        async move {
+                            rc.fetch_add(1, Ordering::SeqCst);
+                            (Vec::new(), 503)
+                        }
+                    },
+                    move |_, _| {
+                        let dc = Arc::clone(&dc);
+                        async move {
+                            dc.fetch_add(1, Ordering::SeqCst);
+                            (Vec::new(), 404)
+                        }
+                    },
+                )
+                .await;
+            assert_eq!(out, []);
+        }
+        // Two uncached lookups * (1 initial + 1 retry) = 4 MB calls, 2 Deezer calls.
+        assert_eq!(retry_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(dz_fallback_calls.load(Ordering::SeqCst), 2);
+
+        // When MB returns 503 and Deezer succeeds, Deezer credit is returned and cached.
+        let dz_hit_calls = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let dc = Arc::clone(&dz_hit_calls);
+            let out = cache
+                .lookup_with(
+                    &ctx,
+                    "TCJPE1669885",
+                    &TEST_PACER,
+                    Duration::from_millis(5),
+                    Duration::from_millis(5),
+                    |_, _| async { (Vec::new(), 503) },
+                    move |_, _| {
+                        let dc = Arc::clone(&dc);
+                        async move {
+                            dc.fetch_add(1, Ordering::SeqCst);
+                            (
+                                vec![MbCredit {
+                                    artist: "相対性理論".to_owned(),
+                                    title: "シンデレラ".to_owned(),
+                                }],
+                                200,
+                            )
+                        }
+                    },
+                )
+                .await;
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].artist, "相対性理論");
+        }
+        assert_eq!(dz_hit_calls.load(Ordering::SeqCst), 1);
+    })
+    .expect("tokio");
+}

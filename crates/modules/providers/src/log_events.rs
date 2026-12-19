@@ -54,6 +54,8 @@ pub const FALLBACK_UNRESOLVED: LogEvent = LogEvent::new("providers.fallback_unre
 /// A MusicBrainz ISRC lookup ran during cross-script fallback resolution.
 pub const FALLBACK_MUSICBRAINZ_LOOKUP: LogEvent =
     LogEvent::new("providers.fallback_musicbrainz_lookup");
+/// A Deezer ISRC fallback lookup ran after MusicBrainz returned 503 or no recordings.
+pub const FALLBACK_DEEZER_LOOKUP: LogEvent = LogEvent::new("providers.fallback_deezer_lookup");
 /// A unified federated search completed across library and ready providers.
 pub const UNIFIED_SEARCH: LogEvent = LogEvent::new("providers.unified_search");
 /// One source timed out or failed during unified federated search.

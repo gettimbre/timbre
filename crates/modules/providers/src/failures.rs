@@ -211,6 +211,9 @@ impl Failure for ProvidersFailure {
                 UnavailableReason::Drm => {
                     "This track is protected by unsupported DRM and cannot be streamed."
                 }
+                UnavailableReason::KeyUnavailable => {
+                    "This track's audio stream key could not be obtained from the provider."
+                }
                 UnavailableReason::PreviewOnly => {
                     "Only a truncated preview is available for this track with the current account."
                 }

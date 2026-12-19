@@ -112,7 +112,7 @@ pub(crate) fn classify_provider_failure(failure: &dyn Failure) -> Option<Provide
         || matches!(status, 404 | 410)
         || matches!(
             reason,
-            "not_found" | "removed" | "drm" | "geo" | "preview_only"
+            "not_found" | "removed" | "drm" | "key_unavailable" | "geo" | "preview_only"
         )
     {
         return Some(ProviderErrorClass::NotFound);

@@ -160,6 +160,9 @@ async fn locate_cached(
             LocateOutcome::Unavailable(UnavailableReason::PreviewOnly) => {
                 core.fallbacks.note_refusal(user, track);
             }
+            LocateOutcome::Unavailable(
+                UnavailableReason::Drm | UnavailableReason::KeyUnavailable,
+            ) => core.fallbacks.note_playback_refusal(user, track),
             LocateOutcome::Unavailable(_) | LocateOutcome::ClientDrm(_) => {}
             _ => core.fallbacks.clear_refusal(user, provider),
         }

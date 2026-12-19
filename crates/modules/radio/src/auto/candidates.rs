@@ -11,8 +11,8 @@ use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Cursor, PageRequest};
 use timbre_kernel::providers::{
-    LIBRARY_SOURCE, ProviderCapability, ProviderDiscovery, ProviderHealth, ProviderHealthState,
-    ProviderStatus, Providers, SearchQuery, StationAction, StationRequest,
+    LIBRARY_SOURCE, PlaybackFallback, ProviderCapability, ProviderDiscovery, ProviderHealth,
+    ProviderHealthState, ProviderStatus, Providers, SearchQuery, StationAction, StationRequest,
 };
 use timbre_kernel::radio::AutoRadioTrack;
 
@@ -117,11 +117,23 @@ async fn provider_statuses(ctx: &Ctx, user: &UserName) -> Vec<ProviderStatus> {
     providers.status(ctx, user).await.unwrap_or_default()
 }
 
-fn provider_ready_for_user(p: &ProviderStatus, cap: ProviderCapability) -> bool {
+fn provider_refused_for_user(ctx: &Ctx, user: &UserName, provider: &ProviderId) -> bool {
+    ctx.ports()
+        .get::<dyn PlaybackFallback>()
+        .is_some_and(|fb| fb.is_provider_refused(user, provider))
+}
+
+fn provider_ready_for_user(
+    ctx: &Ctx,
+    user: &UserName,
+    p: &ProviderStatus,
+    cap: ProviderCapability,
+) -> bool {
     p.health == ProviderHealth::Ready
         && p.health_state == ProviderHealthState::Healthy
         && p.descriptor.supports(cap)
         && (p.descriptor.account_optional || p.account_linked)
+        && !provider_refused_for_user(ctx, user, &p.descriptor.id)
 }
 
 async fn try_start_station(
@@ -134,18 +146,14 @@ async fn try_start_station(
     let (provider, seed_ref) = if let Some(remote) = seed.and_then(|s| s.remote_ref.as_ref()) {
         let pid = remote.source.provider()?.clone();
         let ok = statuses.iter().any(|p| {
-            p.descriptor.id == pid && provider_ready_for_user(p, ProviderCapability::Station)
+            p.descriptor.id == pid
+                && provider_ready_for_user(ctx, user, p, ProviderCapability::Station)
         });
         ok.then_some((pid, Some(remote.clone())))?
     } else {
         let mut station_providers: Vec<&ProviderStatus> = statuses
             .iter()
-            .filter(|p| {
-                p.health == ProviderHealth::Ready
-                    && p.health_state == ProviderHealthState::Healthy
-                    && p.descriptor.supports(ProviderCapability::Station)
-                    && (p.account_linked || p.descriptor.account_optional)
-            })
+            .filter(|p| provider_ready_for_user(ctx, user, p, ProviderCapability::Station))
             .collect();
         station_providers.sort_by_key(|p| {
             (
@@ -183,6 +191,9 @@ async fn call_station_next(
     user: &UserName,
     st: &UpstreamStation,
 ) -> Option<(UpstreamStation, Vec<AutoRadioTrack>)> {
+    if provider_refused_for_user(ctx, user, &st.provider) {
+        return None;
+    }
     let discovery = ctx.ports().get::<dyn ProviderDiscovery>()?;
     let req = StationRequest {
         provider: st.provider.clone(),
@@ -213,6 +224,9 @@ async fn try_related(
 ) -> Option<(String, Vec<AutoRadioTrack>, Option<String>)> {
     let discovery = ctx.ports().get::<dyn ProviderDiscovery>()?;
     let pid = seed.source.provider()?.clone();
+    if provider_refused_for_user(ctx, user, &pid) {
+        return None;
+    }
     let cur = cursor.map(Cursor::new);
     let page = discovery
         .related(
@@ -250,7 +264,7 @@ async fn bridge_to_discovery(
         .filter(|p| {
             origin != Some(&p.descriptor.id)
                 && p.descriptor.supports_search
-                && provider_ready_for_user(p, ProviderCapability::Related)
+                && provider_ready_for_user(ctx, user, p, ProviderCapability::Related)
         })
         .collect();
     candidates.sort_by_key(|p| {

@@ -1,7 +1,7 @@
 //! Playback fallback: where a remote track plays from when its own source
 //! cannot deliver full audio.
 
-use crate::entity::EntityRef;
+use crate::entity::{EntityRef, ProviderId};
 use crate::identity::UserName;
 use crate::{BoxFuture, Ctx, Failure, Fallible, Port};
 
@@ -78,6 +78,14 @@ pub trait PlaybackFallback: Port {
     /// Whether `track`'s own source recently refused `user`'s account as
     /// preview only, so a fallback is resolved before that source is asked.
     fn skips_own(&self, user: &UserName, track: &EntityRef) -> bool;
+
+    /// Whether `provider` recently refused playback repeatedly for `user`
+    /// (preview-only, DRM, or audio key failures on multiple distinct tracks),
+    /// so discovery features such as Auto-Radio should pick another live
+    /// source without tripping the provider circuit breaker.
+    fn is_provider_refused(&self, _user: &UserName, _provider: &ProviderId) -> bool {
+        false
+    }
 
     /// Find a playable copy of `track` for `user`: the local library first,
     /// then other ready providers. `None` when nothing matches well enough.

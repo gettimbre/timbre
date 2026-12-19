@@ -19,6 +19,8 @@ pub enum UnavailableReason {
     Geo,
     /// Track was removed or made private upstream.
     Removed,
+    /// Upstream refused to issue an audio decryption/stream key for this track.
+    KeyUnavailable,
 }
 
 impl UnavailableReason {
@@ -29,6 +31,7 @@ impl UnavailableReason {
             "unavailable.preview_only" => Some(Self::PreviewOnly),
             "unavailable.geo" => Some(Self::Geo),
             "unavailable.removed" => Some(Self::Removed),
+            "unavailable.key" => Some(Self::KeyUnavailable),
             _ => None,
         }
     }
@@ -40,6 +43,7 @@ impl UnavailableReason {
             Self::PreviewOnly => "preview_only",
             Self::Geo => "geo",
             Self::Removed => "removed",
+            Self::KeyUnavailable => "key_unavailable",
         }
     }
 
@@ -47,7 +51,7 @@ impl UnavailableReason {
     pub const fn http_status(self) -> u16 {
         match self {
             Self::Geo => 451,
-            Self::Drm | Self::PreviewOnly | Self::Removed => 409,
+            Self::Drm | Self::PreviewOnly | Self::Removed | Self::KeyUnavailable => 409,
         }
     }
 }

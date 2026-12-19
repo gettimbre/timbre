@@ -1,12 +1,16 @@
-//! Cached, rate-limited MusicBrainz ISRC lookup used as a cross-script
-//! fallback when primary provider search returns `no_match` (for example
-//! Latin `Soutaiseiriron - Cinderella` vs. Japanese `相対性理論 - シンデレラ`).
+//! Cached, single-flight, rate-limited MusicBrainz ISRC lookup with a single
+//! `503` retry and a free Deezer ISRC fallback when MusicBrainz rate-limits
+//! or returns no recordings.
 
+use super::deezer;
 use super::json::{JsonVal, field_str, parse};
 use super::matching::{TrackFacts, folded_words, is_variant};
+use super::pacer::AsyncPacer;
+use crate::flight::SingleFlight;
 use crate::log_events::FALLBACK_MUSICBRAINZ_LOOKUP;
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::future::Future;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use timbre_edge_fetch::{FetchPolicy, FetchRequest, Fetcher};
 use timbre_kernel::{Ctx, log};
@@ -19,14 +23,19 @@ const MB_USER_AGENT: &str = concat!(
 );
 const MB_TIMEOUT: Duration = Duration::from_secs(3);
 const MB_CACHE_TTL: Duration = Duration::from_hours(24);
-const MB_ERR_TTL: Duration = Duration::from_secs(60);
-const MB_MIN_INTERVAL: Duration = Duration::from_secs(1);
-const MB_MAX_WAIT: Duration = Duration::from_secs(3);
+const MB_ERR_TTL: Duration = Duration::from_secs(30);
+/// Strictly >= 1.2s between completed live MusicBrainz requests and the next.
+const MB_MIN_INTERVAL: Duration = Duration::from_millis(1_200);
+/// One polite retry delay after a MusicBrainz HTTP 503.
+const MB_RETRY_DELAY: Duration = Duration::from_millis(1_500);
 const MB_MAX_BYTES: u64 = 256 * 1024;
 const MB_MAX_ENTRIES: usize = 1_024;
 const MAX_MB_ALTERNATES: usize = 3;
 
-/// Alternative `(artist, title)` credit extracted from a MusicBrainz recording.
+/// Process-wide pacer guarding outbound HTTP requests to `musicbrainz.org`.
+static MB_PACER: LazyLock<AsyncPacer> = LazyLock::new(AsyncPacer::new);
+
+/// Alternative `(artist, title)` credit extracted from an ISRC lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MbCredit {
     pub(crate) artist: String,
@@ -38,16 +47,48 @@ struct CachedEntry {
     until: Instant,
 }
 
-/// In-memory 24-hour cache and <= 1 req/s rate limiter for MusicBrainz ISRC lookups.
+/// In-memory cache and single-flight coordinator for ISRC lookups.
 #[derive(Default)]
 pub(crate) struct MusicBrainzCache {
-    entries: Mutex<HashMap<String, CachedEntry>>,
-    next_slot: Mutex<Option<Instant>>,
+    entries: Arc<Mutex<HashMap<String, CachedEntry>>>,
+    flight: SingleFlight<String, Vec<MbCredit>>,
 }
 
 impl MusicBrainzCache {
     /// Look up alternative `(artist, title)` credits for a normalized ISRC.
     pub(crate) async fn lookup(&self, ctx: &Ctx, isrc: &str) -> Vec<MbCredit> {
+        self.lookup_with(
+            ctx,
+            isrc,
+            &MB_PACER,
+            MB_MIN_INTERVAL,
+            MB_RETRY_DELAY,
+            |ctx, isrc| async move { fetch_isrc(&ctx, &isrc).await },
+            |ctx, isrc| async move { deezer::fetch_isrc(&ctx, &isrc).await },
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "injectable pacer, intervals and fetchers keep unit tests offline and fast"
+    )]
+    pub(super) async fn lookup_with<MbFn, MbFut, DzFn, DzFut>(
+        &self,
+        ctx: &Ctx,
+        isrc: &str,
+        pacer: &'static AsyncPacer,
+        min_interval: Duration,
+        retry_delay: Duration,
+        mb_fetch: MbFn,
+        dz_fetch: DzFn,
+    ) -> Vec<MbCredit>
+    where
+        MbFn: Fn(Ctx, String) -> MbFut + Send + Sync + 'static,
+        MbFut: Future<Output = (Vec<MbCredit>, u16)> + Send + 'static,
+        DzFn: Fn(Ctx, String) -> DzFut + Send + Sync + 'static,
+        DzFut: Future<Output = (Vec<MbCredit>, u16)> + Send + 'static,
+    {
         if !is_valid_isrc(isrc) {
             return Vec::new();
         }
@@ -63,78 +104,108 @@ impl MusicBrainzCache {
             );
             return cached;
         }
-        if !self.wait_rate_limit(ctx).await {
-            return Vec::new();
-        }
-        let (credits, status, cache_ttl) = fetch_isrc(ctx, isrc).await;
-        log!(
-            ctx,
-            info,
-            FALLBACK_MUSICBRAINZ_LOOKUP,
-            isrc = isrc,
-            recordings = credits.len(),
-            cached = false,
-            status = status
-        );
-        self.put_cached(isrc.to_owned(), credits.clone(), cache_ttl);
-        credits
+        let entries = Arc::clone(&self.entries);
+        let leader_ctx = ctx.clone();
+        let leader_isrc = isrc.to_owned();
+        let key = isrc.to_owned();
+        self.flight
+            .run(ctx, key, move || {
+                Box::pin(async move {
+                    if let Some(cached) = get_cached_from(&entries, &leader_isrc) {
+                        return Ok(cached);
+                    }
+                    let (mut credits, mut status) = {
+                        let _guard = pacer.acquire_spaced(&leader_ctx, min_interval).await;
+                        mb_fetch(leader_ctx.clone(), leader_isrc.clone()).await
+                    };
+                    if status == 503 {
+                        leader_ctx.sleep(retry_delay).await;
+                        let _guard = pacer.acquire_spaced(&leader_ctx, min_interval).await;
+                        (credits, status) = mb_fetch(leader_ctx.clone(), leader_isrc.clone()).await;
+                    }
+                    log!(
+                        leader_ctx,
+                        info,
+                        FALLBACK_MUSICBRAINZ_LOOKUP,
+                        isrc = leader_isrc.as_str(),
+                        recordings = credits.len(),
+                        cached = false,
+                        status = status
+                    );
+                    let mut from_deezer = false;
+                    if (status == 503 || credits.is_empty()) && status != 404 {
+                        let (dz_credits, _dz_status) =
+                            dz_fetch(leader_ctx.clone(), leader_isrc.clone()).await;
+                        if !dz_credits.is_empty() {
+                            credits = dz_credits;
+                            from_deezer = true;
+                        }
+                    }
+                    let cache_ttl = if from_deezer || status == 404 || !credits.is_empty() {
+                        Some(MB_CACHE_TTL)
+                    } else if status == 503 {
+                        // Never poison the cache with a transient MusicBrainz 503.
+                        None
+                    } else if status == 200 {
+                        Some(MB_CACHE_TTL)
+                    } else {
+                        Some(MB_ERR_TTL)
+                    };
+                    if let Some(ttl) = cache_ttl {
+                        put_cached_into(&entries, leader_isrc, credits.clone(), ttl);
+                    }
+                    Ok(credits)
+                })
+            })
+            .await
+            .unwrap_or_default()
     }
 
     fn get_cached(&self, isrc: &str) -> Option<Vec<MbCredit>> {
-        let now = Instant::now();
-        let guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .get(isrc)
-            .filter(|entry| now < entry.until)
-            .map(|entry| entry.credits.clone())
+        get_cached_from(&self.entries, isrc)
     }
+}
 
-    fn put_cached(&self, isrc: String, credits: Vec<MbCredit>, ttl: Duration) {
-        let now = Instant::now();
-        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.len() >= MB_MAX_ENTRIES {
-            guard.retain(|_, entry| now < entry.until);
-        }
-        if guard.len() >= MB_MAX_ENTRIES {
-            guard.clear();
-        }
-        guard.insert(
-            isrc,
-            CachedEntry {
-                credits,
-                until: now.checked_add(ttl).unwrap_or(now),
-            },
-        );
-    }
+fn get_cached_from(
+    entries: &Mutex<HashMap<String, CachedEntry>>,
+    isrc: &str,
+) -> Option<Vec<MbCredit>> {
+    let now = Instant::now();
+    let guard = entries.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .get(isrc)
+        .filter(|entry| now < entry.until)
+        .map(|entry| entry.credits.clone())
+}
 
-    /// Reserve a slot spacing outbound requests by at least 1 second.
-    async fn wait_rate_limit(&self, ctx: &Ctx) -> bool {
-        let wait = {
-            let now = Instant::now();
-            let mut slot = self
-                .next_slot
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let scheduled = slot.map_or(now, |next| next.max(now));
-            let wait = scheduled.saturating_duration_since(now);
-            if wait > MB_MAX_WAIT {
-                return false;
-            }
-            *slot = scheduled.checked_add(MB_MIN_INTERVAL);
-            wait
-        };
-        if !wait.is_zero() {
-            ctx.sleep(wait).await;
-        }
-        true
+fn put_cached_into(
+    entries: &Mutex<HashMap<String, CachedEntry>>,
+    isrc: String,
+    credits: Vec<MbCredit>,
+    ttl: Duration,
+) {
+    let now = Instant::now();
+    let mut guard = entries.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() >= MB_MAX_ENTRIES {
+        guard.retain(|_, entry| now < entry.until);
     }
+    if guard.len() >= MB_MAX_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(
+        isrc,
+        CachedEntry {
+            credits,
+            until: now.checked_add(ttl).unwrap_or(now),
+        },
+    );
 }
 
 fn is_valid_isrc(isrc: &str) -> bool {
     isrc.len() == 12 && isrc.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-async fn fetch_isrc(ctx: &Ctx, isrc: &str) -> (Vec<MbCredit>, u16, Duration) {
+async fn fetch_isrc(ctx: &Ctx, isrc: &str) -> (Vec<MbCredit>, u16) {
     let policy = FetchPolicy {
         fetch_hosts: vec![MB_HOST.to_owned()],
         max_redirects: 2,
@@ -144,23 +215,22 @@ async fn fetch_isrc(ctx: &Ctx, isrc: &str) -> (Vec<MbCredit>, u16, Duration) {
         ..FetchPolicy::default()
     };
     let Ok(fetcher) = Fetcher::new(policy) else {
-        return (Vec::new(), 0, MB_ERR_TTL);
+        return (Vec::new(), 0);
     };
     let url = format!("https://{MB_HOST}/ws/2/isrc/{isrc}?fmt=json&inc=artist-credits");
     let req = FetchRequest::get(url)
         .with_header("User-Agent", MB_USER_AGENT)
         .with_header("Accept", "application/json");
     let Ok(resp) = fetcher.fetch_bytes(ctx, req).await else {
-        return (Vec::new(), 0, MB_ERR_TTL);
+        return (Vec::new(), 0);
     };
     match resp.status {
-        200 => (parse_isrc_recordings(&resp.bytes), 200, MB_CACHE_TTL),
-        404 => (Vec::new(), 404, MB_CACHE_TTL),
-        status => (Vec::new(), status, MB_ERR_TTL),
+        200 => (parse_isrc_recordings(&resp.bytes), 200),
+        status => (Vec::new(), status),
     }
 }
 
-/// Build alternate [`TrackFacts`] from MusicBrainz recordings for cross-script
+/// Build alternate [`TrackFacts`] from ISRC credits for cross-script
 /// matching while preserving duration and rejecting new variant words.
 pub(super) fn alternate_facts(source: &TrackFacts, credits: &[MbCredit]) -> Vec<TrackFacts> {
     let source_variants: Vec<String> = folded_words(&source.title)

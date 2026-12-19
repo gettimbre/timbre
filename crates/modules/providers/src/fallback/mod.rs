@@ -7,14 +7,18 @@
 //! request of one playback reads the same bytes.
 
 mod cache_db;
+mod cross_script;
+mod deezer;
 mod json;
 pub(crate) mod latin;
 mod library;
 pub(crate) mod matching;
 pub(crate) mod musicbrainz;
+mod pacer;
 mod policy;
 pub(crate) mod priority;
 mod race;
+mod refusal;
 mod resolve;
 
 use crate::flight::SingleFlight;
@@ -32,22 +36,11 @@ const FOUND_TTL: Duration = Duration::from_mins(30);
 /// How long a miss stops new searches for the same track.
 const MISS_TTL: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 4_096;
-/// How long preview-only refusals of one account are remembered.
-const REFUSED_TTL: Duration = Duration::from_mins(10);
 
 type Key = (UserName, EntityRef);
 
 /// A remembered answer; `None` inside is a remembered miss.
 struct Recalled(Option<ResolvedFallback>);
-
-/// Preview-only refusals of one `(user, provider)`. One refused track can be
-/// a per-track restriction; a second, different one within the TTL marks the
-/// whole account.
-struct Refusal {
-    first: EntityRef,
-    account_wide: bool,
-    until: Instant,
-}
 
 struct Remembered {
     found: Option<ResolvedFallback>,
@@ -62,7 +55,7 @@ pub(crate) struct Fallbacks {
     bypass_db: Mutex<HashMap<Key, Instant>>,
     flight: SingleFlight<Key, Option<ResolvedFallback>>,
     preferred_flight: SingleFlight<Key, Option<ResolvedFallback>>,
-    refused: Mutex<HashMap<(UserName, ProviderId), Refusal>>,
+    refusals: refusal::Refusals,
     musicbrainz: musicbrainz::MusicBrainzCache,
 }
 
@@ -166,10 +159,7 @@ impl Fallbacks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(owner, _), _| owner != user);
-        self.refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(owner, _), _| owner != user);
+        self.refusals.forget_user(user);
     }
 
     /// Purge in-memory and persistent SQLite matches for `user`.
@@ -192,41 +182,26 @@ impl Fallbacks {
 
     /// `track`'s own source refused `user`'s account as preview only.
     pub(crate) fn note_refusal(&self, user: &UserName, track: &EntityRef) {
-        let Some(provider) = track.source.provider() else {
-            return;
-        };
-        let now = Instant::now();
-        let until = now.checked_add(REFUSED_TTL).unwrap_or(now);
-        let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.retain(|_, refusal| now < refusal.until);
-        guard
-            .entry((user.clone(), provider.clone()))
-            .and_modify(|refusal| {
-                refusal.account_wide |= refusal.first != *track;
-                refusal.until = until;
-            })
-            .or_insert_with(|| Refusal {
-                first: track.clone(),
-                account_wide: false,
-                until,
-            });
+        self.refusals.note_preview(user, track);
+    }
+
+    /// `track`'s own source refused playback due to DRM or audio key errors.
+    pub(crate) fn note_playback_refusal(&self, user: &UserName, track: &EntityRef) {
+        self.refusals.note_playback(user, track);
     }
 
     fn is_refused(&self, user: &UserName, provider: &ProviderId) -> bool {
-        self.refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(user.clone(), provider.clone()))
-            .is_some_and(|refusal| refusal.account_wide && Instant::now() < refusal.until)
+        self.refusals.is_preview_refused(user, provider)
+    }
+
+    fn is_playback_refused(&self, user: &UserName, provider: &ProviderId) -> bool {
+        self.refusals.is_playback_refused(user, provider)
     }
 
     /// The account played full audio, or was linked again and may carry a
     /// different subscription.
     pub(crate) fn clear_refusal(&self, user: &UserName, provider: &ProviderId) {
-        self.refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(user.clone(), provider.clone()));
+        self.refusals.clear(user, provider);
     }
 }
 
@@ -272,6 +247,10 @@ impl PlaybackFallback for ProvidersService {
                 self.core.fallbacks.is_refused(user, provider)
                     || self.core.breaker.is_open(provider)
             })
+    }
+
+    fn is_provider_refused(&self, user: &UserName, provider: &ProviderId) -> bool {
+        self.core.fallbacks.is_playback_refused(user, provider)
     }
 
     fn resolve(
