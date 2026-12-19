@@ -21,6 +21,8 @@ mod logs;
 mod modules;
 mod plugin_cli;
 mod plugin_inspect;
+mod redact_ip;
+mod redact_json;
 mod redact_privacy;
 mod status;
 

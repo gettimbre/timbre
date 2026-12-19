@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.14
+
+### Highlights
+- **Bugreport & Diagnostics Privacy Scrub:** Parsed structured JSON log lines field by field so multi-word, `%20`, and `+` search queries (plus trailing Subsonic `u=` parameters) are stripped completely after `?` -> `?[redacted]`, added `"owner"` to redacted identity keys, and redacted entire paths beneath music roots (including non-HOME and non-`/mnt` roots) as `[music-root]/[redacted-path]`.
+- **Direct Explicit Provider Switching:** `?prefer_provider=<p>` now opens the requested provider directly via `open_stream_direct`/`head_stream_direct` without `with_fallback`, `open_linked`, disk stream cache reads, or writing the Smart Source Fallback cache, setting `x-timbre-playback-source` strictly from the actual opened source.
+- **Local Library Matching Without ISRC:** Fixed `from_library` lookup under SQLite single-column FTS so `?prefer_provider=library` queries normalized title/artist fields instead of a single combined `"artist title"` phrase.
+
 ## v0.1.13
 
 ### Highlights

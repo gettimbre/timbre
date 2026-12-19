@@ -315,29 +315,15 @@ impl PlaybackFallback for ProvidersService {
     ) -> BoxFuture<Fallible<Option<ResolvedFallback>>> {
         let core = Arc::clone(&self.core);
         let ctx = ctx.clone();
-        let key = (user.clone(), track.clone());
+        let user = user.clone();
+        let track = track.clone();
         let normalized = if target.eq_ignore_ascii_case("local") {
             "library".to_owned()
         } else {
             target.to_ascii_lowercase()
         };
         Box::pin(async move {
-            if let Some(Recalled(Some(hit))) = core.fallbacks.recall(&key)
-                && hit.source_label().eq_ignore_ascii_case(&normalized)
-                && !target_circuit_open(&core, &hit)
-            {
-                return Ok(Some(hit));
-            }
-            let found =
-                select::resolve_explicit_provider(&core, &ctx, &key.0, &key.1, &normalized).await?;
-            if let Some(hit) = &found {
-                if !key.1.is_local() {
-                    let cfg_hash = priority::config_fingerprint(&core, &key.0);
-                    cache_db::store(&ctx, &key.0, &key.1, &cfg_hash, hit, FOUND_TTL).await;
-                }
-                core.fallbacks.remember(key, Some(hit.clone()));
-            }
-            Ok(found)
+            select::resolve_explicit_provider(&core, &ctx, &user, &track, &normalized).await
         })
     }
 

@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-auth"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "timbre-edge-config",
  "timbre-edge-crypto",
@@ -1589,14 +1589,14 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-byteserve"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "timbre-kernel",
 ]
 
 [[package]]
 name = "timbre-edge-codec"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "opus-pure",
  "rusty_aac",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-config"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "serde",
  "timbre-kernel",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-coverart"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -1630,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-crypto"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.3",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-fetch"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "bytes",
  "http",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-fswatch"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "notify",
  "timbre-kernel",
@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-http"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "bytes",
  "form_urlencoded",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-image"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-lyrics"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-plugin"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "bytes",
  "serde",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-sqlite"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-subsonic"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -1741,7 +1741,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-tags"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "lofty",
  "serde",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-text"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "icu_casemap",
  "icu_normalizer",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-edge-tls"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rustls",
  "rustls-graviola",
@@ -1798,11 +1798,11 @@ dependencies = [
 
 [[package]]
 name = "timbre-kernel"
-version = "0.1.13"
+version = "0.1.14"
 
 [[package]]
 name = "timbre-library"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "timbre-edge-config",
  "timbre-edge-coverart",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-radio"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "timbre-edge-config",
  "timbre-edge-crypto",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "timbre-subsonic_legacy"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "timbre-edge-config",
  "timbre-edge-crypto",

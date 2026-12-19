@@ -202,11 +202,28 @@ pub trait Media: Port {
         Box::pin(async move { Ok(OpenedStream::Asset(fut.await?)) })
     }
 
+    /// Open a local or remote audio track directly from its own source,
+    /// bypassing linked local copies, disk stream cache, and playback fallback.
+    fn open_stream_direct(
+        &self,
+        ctx: &Ctx,
+        track: &str,
+        offset: Duration,
+    ) -> BoxFuture<Fallible<OpenedStream>> {
+        self.open_stream(ctx, track, offset)
+    }
+
     /// Probe a local or remote audio track for `HEAD` without starting a remote
     /// audio stream or acquiring a remote read permit.
     fn head_stream(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
         let fut = self.open(ctx, track);
         Box::pin(async move { Ok(StreamProbe::Asset(fut.await?)) })
+    }
+
+    /// Probe a local or remote audio track directly from its own source,
+    /// bypassing linked local copies, disk stream cache, and playback fallback.
+    fn head_stream_direct(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
+        self.head_stream(ctx, track)
     }
 
     /// Set up a streaming transcode (or `head_only` probe) for a catalog track.

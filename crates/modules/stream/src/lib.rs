@@ -9,15 +9,17 @@ mod direct;
 pub mod failures;
 mod fallback;
 mod ledger;
+mod local;
 mod local_link;
 pub mod log_events;
 mod permits;
 mod pull;
 mod remote;
+mod remote_chunks;
 mod transcode;
 
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::entity::{EntityKind, EntityRef};
@@ -30,9 +32,10 @@ use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, Registry};
 use crate::cache::{StreamCache, StreamCacheConfig};
 use crate::config::Settings;
 use crate::decide::decide_source;
-use crate::direct::{DirectAsset, open_cached};
+use crate::direct::open_cached;
 use crate::failures::StreamFailure;
-use crate::permits::{PermitPool, permit_key, principal_user};
+use crate::local::{open_linked, open_local};
+use crate::permits::PermitPool;
 use crate::transcode::run_transcode;
 
 struct Configured {
@@ -186,6 +189,30 @@ impl Media for StreamModule {
         })
     }
 
+    fn open_stream_direct(
+        &self,
+        ctx: &Ctx,
+        track: &str,
+        offset: Duration,
+    ) -> BoxFuture<Fallible<OpenedStream>> {
+        let ctx = ctx.clone();
+        let track_id = track.to_owned();
+        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+
+        Box::pin(async move {
+            let direct_pool = configured?;
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return remote::open_remote_direct(&ctx, &direct_pool, parsed, track_id, offset)
+                    .await;
+            }
+            Ok(OpenedStream::Asset(
+                open_local(&ctx, &direct_pool, track_id).await?,
+            ))
+        })
+    }
+
     fn head_stream(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
         let ctx = ctx.clone();
         let track_id = track.to_owned();
@@ -207,6 +234,24 @@ impl Media for StreamModule {
                     return Ok(StreamProbe::Asset(asset));
                 }
                 return fallback::head(&ctx, &direct_pool, parsed, track_id).await;
+            }
+            Ok(StreamProbe::Asset(
+                open_local(&ctx, &direct_pool, track_id).await?,
+            ))
+        })
+    }
+
+    fn head_stream_direct(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
+        let ctx = ctx.clone();
+        let track_id = track.to_owned();
+        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+
+        Box::pin(async move {
+            let direct_pool = configured?;
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return remote::head_remote(&ctx, parsed, track_id).await;
             }
             Ok(StreamProbe::Asset(
                 open_local(&ctx, &direct_pool, track_id).await?,
@@ -286,68 +331,6 @@ impl Media for StreamModule {
             Ok(decide_source(&source, &caps, settings))
         })
     }
-}
-
-/// Open the local file linked onto remote `track_id`, or `None` to stream remotely.
-async fn open_linked(
-    ctx: &Ctx,
-    direct_pool: &Arc<PermitPool>,
-    track_id: &str,
-) -> Fallible<Option<Box<dyn Asset>>> {
-    let Some(local) = local_link::linked_local(ctx, track_id).await else {
-        return Ok(None);
-    };
-    match open_local(ctx, direct_pool, local.clone()).await {
-        Ok(asset) => {
-            local_link::note_substitution(ctx, track_id, &local);
-            Ok(Some(asset))
-        }
-        Err(failure) if local_link::falls_back(&*failure) => Ok(None),
-        Err(failure) => Err(failure),
-    }
-}
-
-async fn open_local(
-    ctx: &Ctx,
-    direct_pool: &Arc<PermitPool>,
-    track_id: String,
-) -> Fallible<Box<dyn Asset>> {
-    let started = Instant::now();
-    let catalog = require_catalog(ctx)?;
-    let key = permit_key(ctx);
-    let user = principal_user(ctx);
-    let permit = direct_pool.acquire(ctx, &key)?;
-    let hold = Arc::clone(&permit);
-
-    let blocking_ctx = ctx.clone();
-    let blocking_track = track_id.clone();
-    let (open_res, _hold) = ctx
-        .blocking(move || {
-            let result = (|| {
-                let opened = catalog.open_media(&blocking_ctx, &blocking_track)?;
-                let fs_meta = opened
-                    .file
-                    .metadata()
-                    .map_err(|e| StreamFailure::Io(e).boxed())?;
-                Ok((opened, fs_meta))
-            })();
-            // Tuple drops left-to-right on cancellation, closing `File`
-            // before `hold` returns the permit.
-            (result, hold)
-        })
-        .await?;
-    let (opened, fs_meta) = open_res?;
-
-    let asset = DirectAsset::from_opened(
-        ctx.clone(),
-        started,
-        opened,
-        &fs_meta,
-        track_id,
-        user,
-        permit,
-    );
-    Ok(Box::new(asset) as Box<dyn Asset>)
 }
 
 /// Register the `stream` module's `[stream]` config validation and `Media` port.

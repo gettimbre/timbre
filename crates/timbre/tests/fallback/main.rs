@@ -10,6 +10,7 @@
 mod auto_radio;
 mod bandcamp_fallback;
 mod harness;
+mod prefer_provider;
 mod preview_flag;
 mod source_retry;
 mod unified_search;

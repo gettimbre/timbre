@@ -2,7 +2,8 @@
 
 use crate::profile;
 use crate::stream_resolve::{
-    apply_playback_headers, preview_header_value, remote_decision_response, resolve_optional_prefer,
+    apply_playback_headers, parse_transcode_query, preview_header_value, remote_decision_response,
+    resolve_optional_prefer,
 };
 use crate::support::{ApiError, client_label, from_failure, path_param};
 use std::time::Duration;
@@ -55,8 +56,14 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             download_filename: None,
         };
         let src = forced_source.as_deref();
+        let is_direct = src.is_some();
         if req.method == Method::Head {
-            return match media.head_stream(&ctx, &target_id).await {
+            let probe = if is_direct {
+                media.head_stream_direct(&ctx, &target_id).await
+            } else {
+                media.head_stream(&ctx, &target_id).await
+            };
+            return match probe {
                 Ok(StreamProbe::Asset(asset)) => {
                     Ok(
                         apply_playback_headers(&ctx, &id, src, serve_asset(&req, asset, &opts))
@@ -69,10 +76,16 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };
         }
-        match media
-            .open_stream(&ctx, &target_id, Duration::from_millis(offset_ms))
-            .await
-        {
+        let opened = if is_direct {
+            media
+                .open_stream_direct(&ctx, &target_id, Duration::from_millis(offset_ms))
+                .await
+        } else {
+            media
+                .open_stream(&ctx, &target_id, Duration::from_millis(offset_ms))
+                .await
+        };
+        match opened {
             Ok(OpenedStream::Asset(asset)) => {
                 Ok(apply_playback_headers(&ctx, &id, src, serve_asset(&req, asset, &opts)).await)
             }
@@ -233,53 +246,6 @@ fn enqueue_local_art(ctx: &Ctx, id: &str) {
     {
         enricher.enqueue_track(ctx, id);
     }
-}
-
-struct TranscodeQuery {
-    codec: Option<TargetCodec>,
-    bitrate: Option<u32>,
-    offset_ms: u64,
-    estimate_length: bool,
-    max_channels: Option<u8>,
-    max_sample_rate: Option<u32>,
-}
-
-fn parse_transcode_query(req: &Request) -> Result<TranscodeQuery, ApiError> {
-    let codec = match params::opt_str(req, "codec")? {
-        Some(raw) => Some(
-            TargetCodec::parse(raw)
-                .ok_or_else(|| ApiError::invalid_param("Unsupported `codec` parameter."))?,
-        ),
-        None => None,
-    };
-    let bitrate = params::opt_u32(req, "bitrate")?;
-    if bitrate == Some(0) {
-        return Err(ApiError::invalid_param(
-            "Query parameter `bitrate` must be positive.",
-        ));
-    }
-    let offset_ms = params::opt_u64(req, "offset_ms")?.unwrap_or(0);
-    let estimate_length = params::opt_bool(req, "estimate_length")?.unwrap_or(false);
-    let max_channels = params::opt_u8(req, "max_channels")?;
-    if max_channels == Some(0) {
-        return Err(ApiError::invalid_param(
-            "Query parameter `max_channels` must be positive.",
-        ));
-    }
-    let max_sample_rate = params::opt_u32(req, "max_sample_rate")?;
-    if max_sample_rate == Some(0) {
-        return Err(ApiError::invalid_param(
-            "Query parameter `max_sample_rate` must be positive.",
-        ));
-    }
-    Ok(TranscodeQuery {
-        codec,
-        bitrate,
-        offset_ms,
-        estimate_length,
-        max_channels,
-        max_sample_rate,
-    })
 }
 
 struct ValidatedDecision {

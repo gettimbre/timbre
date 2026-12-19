@@ -201,3 +201,54 @@ async fn load_catalog_source(ctx: &Ctx, track_id: &str) -> Option<MediaSource> {
         .ok()?
         .ok()
 }
+
+pub(crate) struct TranscodeQuery {
+    pub(crate) codec: Option<timbre_kernel::media::TargetCodec>,
+    pub(crate) bitrate: Option<u32>,
+    pub(crate) offset_ms: u64,
+    pub(crate) estimate_length: bool,
+    pub(crate) max_channels: Option<u8>,
+    pub(crate) max_sample_rate: Option<u32>,
+}
+
+pub(crate) fn parse_transcode_query(
+    req: &timbre_kernel::http::Request,
+) -> Result<TranscodeQuery, ApiError> {
+    use timbre_edge_api::params;
+    use timbre_kernel::media::TargetCodec;
+    let codec = match params::opt_str(req, "codec")? {
+        Some(raw) => Some(
+            TargetCodec::parse(raw)
+                .ok_or_else(|| ApiError::invalid_param("Unsupported `codec` parameter."))?,
+        ),
+        None => None,
+    };
+    let bitrate = params::opt_u32(req, "bitrate")?;
+    if bitrate == Some(0) {
+        return Err(ApiError::invalid_param(
+            "Query parameter `bitrate` must be positive.",
+        ));
+    }
+    let offset_ms = params::opt_u64(req, "offset_ms")?.unwrap_or(0);
+    let estimate_length = params::opt_bool(req, "estimate_length")?.unwrap_or(false);
+    let max_channels = params::opt_u8(req, "max_channels")?;
+    if max_channels == Some(0) {
+        return Err(ApiError::invalid_param(
+            "Query parameter `max_channels` must be positive.",
+        ));
+    }
+    let max_sample_rate = params::opt_u32(req, "max_sample_rate")?;
+    if max_sample_rate == Some(0) {
+        return Err(ApiError::invalid_param(
+            "Query parameter `max_sample_rate` must be positive.",
+        ));
+    }
+    Ok(TranscodeQuery {
+        codec,
+        bitrate,
+        offset_ms,
+        estimate_length,
+        max_channels,
+        max_sample_rate,
+    })
+}

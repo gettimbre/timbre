@@ -3,14 +3,14 @@
 //! ledger accounting.
 
 use crate::cache::StreamCache;
-use crate::cache::tee::{RemoteCacheTarget, TempStreamWriter};
+use crate::cache::tee::RemoteCacheTarget;
 use crate::failures::StreamFailure;
 use crate::ledger::Ledger;
 use crate::permits::{PermitGuard, PermitPool, permit_key};
+use crate::remote_chunks::{LoggedChunks, ReadState, RemoteByteChunks};
 use std::borrow::Cow;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use timbre_kernel::entity::EntityRef;
 use timbre_kernel::http::Chunks;
@@ -18,7 +18,7 @@ use timbre_kernel::media::{
     Asset, AssetMeta, ByteSpan, OpenedStream, Outcome, PlaybackDecision, RangeAsk, StreamProbe,
 };
 use timbre_kernel::providers::{ByteSource, Opened, Providers, SourceMeta, StreamHead};
-use timbre_kernel::{BoxFuture, Ctx, Fallible};
+use timbre_kernel::{Ctx, Fallible};
 
 fn require_providers(ctx: &Ctx) -> Fallible<Arc<dyn Providers>> {
     ctx.ports()
@@ -98,19 +98,52 @@ pub(crate) async fn open_remote(
     track_wire: String,
     offset: Duration,
 ) -> Fallible<OpenedStream> {
+    open_remote_inner(
+        ctx,
+        direct_pool,
+        Some((stream_cache, orig_track)),
+        track,
+        track_wire,
+        offset,
+    )
+    .await
+}
+
+/// Open a remote track strictly from its own provider without reading or
+/// writing the disk stream cache.
+pub(crate) async fn open_remote_direct(
+    ctx: &Ctx,
+    direct_pool: &Arc<PermitPool>,
+    track: EntityRef,
+    track_wire: String,
+    offset: Duration,
+) -> Fallible<OpenedStream> {
+    open_remote_inner(ctx, direct_pool, None, track, track_wire, offset).await
+}
+
+async fn open_remote_inner(
+    ctx: &Ctx,
+    direct_pool: &Arc<PermitPool>,
+    cache: Option<(&Arc<StreamCache>, &EntityRef)>,
+    track: EntityRef,
+    track_wire: String,
+    offset: Duration,
+) -> Fallible<OpenedStream> {
     let started = Instant::now();
     let user = require_user(ctx)?;
     let providers = require_providers(ctx)?;
     let key = permit_key(ctx);
     let permit = direct_pool.acquire(ctx, &key)?;
-    let cache_target = RemoteCacheTarget::from_providers(
-        stream_cache,
-        &*providers,
-        &user,
-        orig_track,
-        &track,
-        track_wire.clone(),
-    );
+    let cache_target = cache.map(|(stream_cache, orig_track)| {
+        RemoteCacheTarget::from_providers(
+            stream_cache,
+            &*providers,
+            &user,
+            orig_track,
+            &track,
+            track_wire.clone(),
+        )
+    });
 
     let opened = providers
         .open(ctx, &user, track, Vec::new(), offset)
@@ -138,7 +171,7 @@ pub(crate) async fn open_remote(
         Opened::Timed(mut timed) => {
             let writer = offset
                 .is_zero()
-                .then(|| cache_target.start_timed(ctx, &timed))
+                .then(|| cache_target.as_ref()?.start_timed(ctx, &timed))
                 .flatten();
             let ledger = Ledger::for_remote_timed(
                 ctx.clone(),
@@ -217,7 +250,7 @@ struct RemoteByteAsset {
     meta: AssetMeta,
     ledger: Ledger,
     permit: Arc<PermitGuard>,
-    cache_target: RemoteCacheTarget,
+    cache_target: Option<RemoteCacheTarget>,
 }
 
 impl Asset for RemoteByteAsset {
@@ -255,7 +288,11 @@ impl Asset for RemoteByteAsset {
             }
         };
         let writer = full_transfer
-            .then(|| self.cache_target.start_bytes(&self.ctx, self.source.meta()))
+            .then(|| {
+                self.cache_target
+                    .as_ref()?
+                    .start_bytes(&self.ctx, self.source.meta())
+            })
             .flatten();
         let opening = self.source.read(&self.ctx, span);
         Some(Box::pin(RemoteByteChunks {
@@ -267,132 +304,5 @@ impl Asset for RemoteByteAsset {
             ledger: self.ledger,
             _permit: self.permit,
         }))
-    }
-}
-
-enum ReadState {
-    Opening {
-        _source: Box<dyn ByteSource>,
-        fut: BoxFuture<Fallible<Pin<Box<dyn Chunks + Send + Sync>>>>,
-    },
-    Streaming(Pin<Box<dyn Chunks + Send + Sync>>),
-    Done,
-}
-
-struct RemoteByteChunks {
-    /// Wrapped in `Mutex` only to satisfy `Chunks + Sync` for `BoxFuture` (`Send`);
-    /// accessed lock-free via `get_mut` inside `poll_chunk`.
-    state: Mutex<ReadState>,
-    writer: Mutex<Option<TempStreamWriter>>,
-    ledger: Ledger,
-    _permit: Arc<PermitGuard>,
-}
-
-impl Chunks for RemoteByteChunks {
-    fn poll_chunk(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Fallible<Vec<u8>>>> {
-        loop {
-            let this = self.as_mut().get_mut();
-            let state = this.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-            let writer = this
-                .writer
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            match state {
-                ReadState::Opening { fut, .. } => match fut.as_mut().poll(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Ok(stream)) => {
-                        *state = ReadState::Streaming(stream);
-                    }
-                    Poll::Ready(Err(err)) => {
-                        if let Some(w) = writer.as_mut() {
-                            w.abort();
-                        }
-                        this.ledger.mark_error();
-                        *state = ReadState::Done;
-                        return Poll::Ready(Some(Err(err)));
-                    }
-                },
-                ReadState::Streaming(stream) => match stream.as_mut().poll_chunk(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Some(Ok(bytes))) => {
-                        if let Some(w) = writer.as_mut() {
-                            w.write_chunk(&bytes);
-                        }
-                        this.ledger.record_bytes(bytes.len());
-                        return Poll::Ready(Some(Ok(bytes)));
-                    }
-                    Poll::Ready(Some(Err(err))) => {
-                        if let Some(w) = writer.as_mut() {
-                            w.abort();
-                        }
-                        this.ledger.mark_error();
-                        *state = ReadState::Done;
-                        return Poll::Ready(Some(Err(err)));
-                    }
-                    Poll::Ready(None) => {
-                        if let Some(w) = writer.as_mut() {
-                            w.finish_eof();
-                        }
-                        this.ledger.mark_done();
-                        *state = ReadState::Done;
-                        return Poll::Ready(None);
-                    }
-                },
-                ReadState::Done => return Poll::Ready(None),
-            }
-        }
-    }
-}
-
-struct LoggedChunks {
-    inner: Pin<Box<dyn Chunks + Send + Sync>>,
-    ledger: Ledger,
-    _permit: Arc<PermitGuard>,
-    writer: Mutex<Option<TempStreamWriter>>,
-    finished: bool,
-}
-
-impl Chunks for LoggedChunks {
-    fn poll_chunk(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Fallible<Vec<u8>>>> {
-        let this = self.as_mut().get_mut();
-        if this.finished {
-            return Poll::Ready(None);
-        }
-        let writer = this
-            .writer
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        match this.inner.as_mut().poll_chunk(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Ok(bytes))) => {
-                if let Some(w) = writer.as_mut() {
-                    w.write_chunk(&bytes);
-                }
-                this.ledger.record_bytes(bytes.len());
-                Poll::Ready(Some(Ok(bytes)))
-            }
-            Poll::Ready(Some(Err(err))) => {
-                if let Some(w) = writer.as_mut() {
-                    w.abort();
-                }
-                this.ledger.mark_error();
-                this.finished = true;
-                Poll::Ready(Some(Err(err)))
-            }
-            Poll::Ready(None) => {
-                if let Some(w) = writer.as_mut() {
-                    w.finish_eof();
-                }
-                this.ledger.mark_done();
-                this.finished = true;
-                Poll::Ready(None)
-            }
-        }
     }
 }

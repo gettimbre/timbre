@@ -2,10 +2,32 @@
 //! queries, usernames, IP addresses, credentials, and local music filesystem
 //! paths so exported bundles are safe to attach to public GitHub Issues.
 
+use crate::redact_ip::{redact_home_prefixes, redact_ipv4, redact_ipv6, redact_mount_paths};
+use crate::redact_json::{JsonValue, format_json, parse_json};
 use timbre_kernel::sanitize_single_line;
-
-const PATH_MOUNT_PREFIXES: &[&str] = &["/mnt/", "/media/", "/Volumes/", "/run/media/"];
-const HOME_PREFIXES: &[&str] = &["/home/", "/Users/"];
+const URL_KEYS: &[&str] = &[
+    "path",
+    "url",
+    "uri",
+    "href",
+    "request_uri",
+    "endpoint",
+    "target",
+];
+const PATH_KEYS: &[&str] = &[
+    "path",
+    "file",
+    "filepath",
+    "file_path",
+    "music_path",
+    "track_path",
+    "source_path",
+    "library_path",
+];
+const MEDIA_EXTS: &[&str] = &[
+    ".flac", ".mp3", ".ogg", ".opus", ".m4a", ".wav", ".aac", ".alac", ".wma", ".ape", ".wv",
+    ".aiff", ".dsf", ".dff", ".lrc",
+];
 const JSON_REDACTED_KEYS: &[(&str, &str)] = &[
     ("query", "[redacted-query]"),
     ("q", "[redacted-query]"),
@@ -13,6 +35,7 @@ const JSON_REDACTED_KEYS: &[(&str, &str)] = &[
     ("user", "[user]"),
     ("username", "[user]"),
     ("actor", "[user]"),
+    ("owner", "[user]"),
     ("admin", "[user]"),
     ("client", "[ip]"),
     ("client_ip", "[ip]"),
@@ -22,37 +45,198 @@ const JSON_REDACTED_KEYS: &[(&str, &str)] = &[
 
 /// Scrub one line of diagnostic output or log text for public bug reports.
 pub(crate) fn scrub_privacy(raw: &str, extra_roots: &[String]) -> String {
-    let mut out = sanitize_single_line(raw);
-    for root in extra_roots {
-        let trimmed = root.trim_end_matches(['/', '\\']);
-        if trimmed.len() >= 4 && out.contains(trimmed) {
-            out = out.replace(trimmed, "[music-root]");
-        }
+    let single = sanitize_single_line(raw);
+    let trimmed = single.trim();
+    if trimmed.starts_with('{')
+        && let Some(mut value) = parse_json(trimmed)
+    {
+        scrub_json_value(&mut value, None, extra_roots);
+        return format_json(&value);
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim_end_matches('/');
-        if trimmed.len() >= 4 && out.contains(trimmed) {
-            out = out.replace(trimmed, "~");
+    scrub_plain_text(&single, extra_roots)
+}
+
+fn scrub_json_value(value: &mut JsonValue, key: Option<&str>, extra_roots: &[String]) {
+    match value {
+        JsonValue::String(text) => {
+            *text = scrub_json_string(key, text, extra_roots);
         }
-    }
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let trimmed = profile.trim_end_matches(['/', '\\']);
-        if trimmed.len() >= 4 && out.contains(trimmed) {
-            out = out.replace(trimmed, "~");
+        JsonValue::Array(items) => {
+            for item in items {
+                scrub_json_value(item, key, extra_roots);
+            }
         }
+        JsonValue::Object(entries) => {
+            for (k, v) in entries {
+                if let Some((_, replacement)) = JSON_REDACTED_KEYS.iter().find(|(rk, _)| rk == k)
+                    && matches!(v, JsonValue::String(_))
+                {
+                    *v = JsonValue::String((*replacement).to_owned());
+                    continue;
+                }
+                scrub_json_value(v, Some(k.as_str()), extra_roots);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
     }
-    out = redact_query_strings(&out);
-    out = redact_json_privacy_fields(&out);
+}
+
+fn scrub_json_string(key: Option<&str>, raw: &str, extra_roots: &[String]) -> String {
+    let is_url_key = key.is_some_and(|k| URL_KEYS.contains(&k));
+    let is_path_key = key.is_some_and(|k| PATH_KEYS.contains(&k));
+
+    // Strip everything after `?` in URL / HTTP path fields (including spaces,
+    // `%20`, `+`, and trailing parameters like `&u=...`).
+    if is_url_key
+        && let Some((base, _)) = raw.split_once('?')
+        && (raw.starts_with('/')
+            || raw.starts_with("http://")
+            || raw.starts_with("https://")
+            || raw.contains('='))
+    {
+        return format!("{base}?[redacted]");
+    }
+
+    if let Some(scrubbed_root) = scrub_exact_root_value(raw, extra_roots) {
+        return scrubbed_root;
+    }
+
+    if is_path_key && is_local_media_path(raw, extra_roots) {
+        return "[music-root]/[redacted-path]".to_owned();
+    }
+
+    let mut out = scrub_music_root_spans(raw, extra_roots, true);
+    out = scrub_env_homes(&out);
+    if out.contains('?') && (out.contains("/api/") || out.contains("/rest/") || out.contains("://"))
+    {
+        out = redact_query_strings(&out, true);
+    }
+    out = redact_query_strings(&out, false);
     out = redact_kv_privacy_fields(&out);
     out = redact_home_prefixes(&out);
-    out = redact_mount_paths(&out);
+    out = redact_mount_paths(&out, true);
     out = redact_ipv4(&out);
     redact_ipv6(&out)
 }
 
+fn scrub_plain_text(raw: &str, extra_roots: &[String]) -> String {
+    let mut out = scrub_music_root_spans(raw, extra_roots, false);
+    out = scrub_env_homes(&out);
+    out = redact_query_strings(&out, false);
+    out = redact_json_privacy_fields(&out);
+    out = redact_kv_privacy_fields(&out);
+    out = redact_home_prefixes(&out);
+    out = redact_mount_paths(&out, false);
+    out = redact_ipv4(&out);
+    redact_ipv6(&out)
+}
+
+fn scrub_exact_root_value(raw: &str, extra_roots: &[String]) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed == "[music-root]"
+        || trimmed.starts_with("[music-root]/")
+        || trimmed.starts_with("[music-root]\\")
+    {
+        return Some(if trimmed == "[music-root]" {
+            "[music-root]".to_owned()
+        } else {
+            "[music-root]/[redacted-path]".to_owned()
+        });
+    }
+    for root in extra_roots {
+        let root_trim = root.trim_end_matches(['/', '\\']);
+        if root_trim.len() < 4 {
+            continue;
+        }
+        if trimmed == root_trim {
+            return Some("[music-root]".to_owned());
+        }
+        if let Some(rest) = trimmed.strip_prefix(root_trim)
+            && (rest.starts_with('/') || rest.starts_with('\\'))
+        {
+            return Some("[music-root]/[redacted-path]".to_owned());
+        }
+    }
+    None
+}
+
+fn is_local_media_path(raw: &str, extra_roots: &[String]) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if raw.starts_with("/api/") || raw.starts_with("/rest/") {
+        return false;
+    }
+    if raw.starts_with("[music-root]")
+        || crate::redact_ip::PATH_MOUNT_PREFIXES
+            .iter()
+            .any(|p| raw.starts_with(p))
+        || crate::redact_ip::HOME_PREFIXES
+            .iter()
+            .any(|p| raw.starts_with(p))
+        || MEDIA_EXTS.iter().any(|ext| lower.ends_with(ext))
+    {
+        return true;
+    }
+    extra_roots.iter().any(|root| {
+        let trimmed = root.trim_end_matches(['/', '\\']);
+        trimmed.len() >= 4 && raw.starts_with(trimmed)
+    })
+}
+
+fn scrub_music_root_spans(input: &str, extra_roots: &[String], whole_string_path: bool) -> String {
+    let mut out = input.to_owned();
+    let mut prefixes: Vec<&str> = Vec::with_capacity(extra_roots.len() + 1);
+    prefixes.push("[music-root]");
+    for root in extra_roots {
+        let trimmed = root.trim_end_matches(['/', '\\']);
+        if trimmed.len() >= 4 {
+            prefixes.push(trimmed);
+        }
+    }
+    for prefix in prefixes {
+        let mut cursor = 0;
+        while let Some(rel) = out.get(cursor..).and_then(|s| s.find(prefix)) {
+            let start = cursor + rel;
+            let after = out.get(start + prefix.len()..).unwrap_or("");
+            let has_child = after.starts_with('/') || after.starts_with('\\');
+            if has_child {
+                let end_rel = if whole_string_path {
+                    after.len()
+                } else {
+                    after
+                        .find(['"', '\'', ',', ';', ')', '}', ']'])
+                        .unwrap_or(after.len())
+                };
+                let replacement = "[music-root]/[redacted-path]";
+                out.replace_range(start..start + prefix.len() + end_rel, replacement);
+                cursor = start + replacement.len();
+            } else if prefix != "[music-root]" {
+                let replacement = "[music-root]";
+                out.replace_range(start..start + prefix.len(), replacement);
+                cursor = start + replacement.len();
+            } else {
+                cursor = start + prefix.len();
+            }
+        }
+    }
+    out
+}
+
+fn scrub_env_homes(input: &str) -> String {
+    let mut out = input.to_owned();
+    for var in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(var) {
+            let trimmed = home.trim_end_matches(['/', '\\']);
+            if trimmed.len() >= 4 && out.contains(trimmed) {
+                out = out.replace(trimmed, "~");
+            }
+        }
+    }
+    out
+}
+
 /// Strip URL / HTTP path query strings (`?...`) so search terms and query
 /// parameters never leak into public reports.
-fn redact_query_strings(input: &str) -> String {
+fn redact_query_strings(input: &str, to_end: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(pos) = rest.find('?') {
@@ -63,7 +247,13 @@ fn redact_query_strings(input: &str) -> String {
         let first_end = tail.find(ends_url_token).unwrap_or(tail.len());
         if first_eq.is_some_and(|eq| eq > 0 && eq < first_end) {
             out.push_str("?[redacted]");
-            rest = tail.get(first_end..).unwrap_or("");
+            if to_end {
+                return out;
+            }
+            let end = tail
+                .find(['"', '\'', '\\', '<', '>', ',', '}', ']', ')'])
+                .unwrap_or(tail.len());
+            rest = tail.get(end..).unwrap_or("");
         } else {
             out.push('?');
             rest = tail;
@@ -133,6 +323,7 @@ fn redact_kv_privacy_fields(input: &str) -> String {
         ("user=", "[user]"),
         ("username=", "[user]"),
         ("actor=", "[user]"),
+        ("owner=", "[user]"),
         ("query=", "[redacted-query]"),
         ("client=", "[ip]"),
         ("peer=", "[ip]"),
@@ -172,189 +363,6 @@ fn redact_kv_privacy_fields(input: &str) -> String {
     result
 }
 
-fn redact_home_prefixes(input: &str) -> String {
-    let mut result = input.to_owned();
-    for &prefix in HOME_PREFIXES {
-        let mut cursor = 0;
-        while let Some(rel) = result.get(cursor..).and_then(|s| s.find(prefix)) {
-            let start = cursor + rel;
-            let user_start = start + prefix.len();
-            let rest = result.get(user_start..).unwrap_or("");
-            let user_len = rest
-                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.')
-                .unwrap_or(rest.len());
-            if user_len == 0 {
-                cursor = user_start;
-                continue;
-            }
-            let replacement = format!("{prefix}[user]");
-            result.replace_range(start..user_start + user_len, &replacement);
-            cursor = start + replacement.len();
-        }
-    }
-    result
-}
-
-fn redact_mount_paths(input: &str) -> String {
-    let mut result = input.to_owned();
-    for &prefix in PATH_MOUNT_PREFIXES {
-        let mut cursor = 0;
-        while let Some(rel) = result.get(cursor..).and_then(|s| s.find(prefix)) {
-            let start = cursor + rel;
-            let rest = result.get(start..).unwrap_or("");
-            let end_rel = rest
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | '}' | ']')
-                })
-                .unwrap_or(rest.len());
-            let replacement = "[redacted-path]";
-            result.replace_range(start..start + end_rel, replacement);
-            cursor = start + replacement.len();
-        }
-    }
-    result
-}
-
-/// Redact IPv4 literals (`a.b.c.d` where each octet is `0..=255`). Semver
-/// strings (`0.1.13`) only have 3 dot-separated parts and are untouched.
-fn redact_ipv4(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(end) = match_ipv4_at(input, i) {
-            out.push_str("[ip]");
-            i = end;
-        } else if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-fn match_ipv4_at(input: &str, start: usize) -> Option<usize> {
-    if start > 0 {
-        let prev = input.as_bytes().get(start - 1).copied()?;
-        if prev.is_ascii_alphanumeric() || prev == b'.' || prev == b'_' {
-            return None;
-        }
-    }
-    let tail = input.get(start..)?;
-    let mut idx = 0;
-    for part in 0..4 {
-        let seg_start = idx;
-        while idx < tail.len()
-            && tail.as_bytes().get(idx).is_some_and(u8::is_ascii_digit)
-            && idx - seg_start < 4
-        {
-            idx += 1;
-        }
-        let seg = tail.get(seg_start..idx)?;
-        if seg.is_empty() || seg.len() > 3 || seg.parse::<u8>().is_err() {
-            return None;
-        }
-        if part < 3 {
-            if tail.as_bytes().get(idx) != Some(&b'.') {
-                return None;
-            }
-            idx += 1;
-        }
-    }
-    if let Some(&next) = tail.as_bytes().get(idx)
-        && (next.is_ascii_alphanumeric() || next == b'.' || next == b'_')
-    {
-        return None;
-    }
-    Some(start + idx)
-}
-
-/// Redact IPv6 literals containing `::` or at least 3 hex-colon groups (without
-/// touching ISO timestamps `HH:MM:SS` because timestamps use only 2 colons).
-fn redact_ipv6(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < input.len() {
-        if let Some(end) = match_ipv6_at(input, i) {
-            out.push_str("[ip]");
-            i = end;
-        } else if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-fn match_ipv6_at(input: &str, start: usize) -> Option<usize> {
-    if start > 0 {
-        let prev = input.as_bytes().get(start - 1).copied()?;
-        if prev.is_ascii_alphanumeric() || prev == b':' || prev == b'_' {
-            return None;
-        }
-    }
-    let tail = input.get(start..)?;
-    let first = tail.as_bytes().first().copied()?;
-    if !(first.is_ascii_hexdigit() || first == b':') {
-        return None;
-    }
-    let len = tail
-        .bytes()
-        .take_while(|b| b.is_ascii_hexdigit() || *b == b':')
-        .count();
-    let candidate = tail.get(..len)?;
-    let colons = candidate.bytes().filter(|&b| b == b':').count();
-    let has_double_colon = candidate.contains("::");
-    if !(has_double_colon && colons >= 2 && len >= 3 || colons >= 3) {
-        return None;
-    }
-    // Exclude Rust module paths like `a::b` (non-hex segments already stopped above;
-    // ensure no pure-alpha non-hex token and require either digit or >=3 colons).
-    if !candidate.bytes().any(|b| b.is_ascii_digit()) && !has_double_colon {
-        return None;
-    }
-    Some(start + len)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::scrub_privacy;
-
-    #[test]
-    fn privacy_scrub_removes_queries_users_ips_and_music_paths() {
-        let sample = concat!(
-            r#"{"event":"http.request","path":"/rest/search3.view?query=secret+artist&u=anuar&p=pw","#,
-            r#""user":"anuar","username":"alice_admin","client":"192.168.1.42","peer":"2001:db8::99","#,
-            r#""query":"private song name","file":"/mnt/nas/music/SecretAlbum/01.flac","#,
-            r#""root":"/srv/private_flac/track.flac","home":"/home/anuar/Music/demo.mp3","ver":"0.1.13"}"#
-        );
-        let roots = vec!["/srv/private_flac".to_owned()];
-        let cleaned = scrub_privacy(sample, &roots);
-
-        for forbidden in [
-            "secret+artist",
-            "private song name",
-            "anuar",
-            "alice_admin",
-            "192.168.1.42",
-            "2001:db8::99",
-            "/mnt/nas/music",
-            "SecretAlbum",
-            "/srv/private_flac",
-        ] {
-            assert!(
-                !cleaned.contains(forbidden),
-                "leaked `{forbidden}` in: {cleaned}"
-            );
-        }
-        assert!(cleaned.contains("0.1.13"), "semver must remain: {cleaned}");
-        assert!(cleaned.contains("?[redacted]"), "{cleaned}");
-        assert!(cleaned.contains("[user]"), "{cleaned}");
-        assert!(cleaned.contains("[ip]"), "{cleaned}");
-        assert!(cleaned.contains("[music-root]"), "{cleaned}");
-    }
-}
+#[path = "redact_privacy_tests.rs"]
+mod tests;
