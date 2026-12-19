@@ -21,6 +21,7 @@ const WRITE_BUFFER_BYTES: usize = 64 * 1024;
 #[derive(Clone)]
 pub(crate) struct RemoteCacheTarget {
     pub(crate) cache: Arc<StreamCache>,
+    pub(crate) user: String,
     pub(crate) track_id: String,
     pub(crate) resolved_source: String,
     pub(crate) is_preview: bool,
@@ -66,6 +67,7 @@ impl RemoteCacheTarget {
             });
         Self {
             cache: Arc::clone(stream_cache),
+            user: user.as_str().to_owned(),
             track_id: track_wire,
             resolved_source,
             is_preview,
@@ -84,6 +86,7 @@ impl RemoteCacheTarget {
         self.cache.begin_write(
             ctx,
             CacheWriteSpec {
+                user: self.user.clone(),
                 track_id: self.track_id.clone(),
                 codec: meta.codec.clone(),
                 container: meta.container.clone(),
@@ -117,6 +120,7 @@ impl RemoteCacheTarget {
         self.cache.begin_write(
             ctx,
             CacheWriteSpec {
+                user: self.user.clone(),
                 track_id: self.track_id.clone(),
                 codec: timed.codec.clone(),
                 container: timed.container.clone(),
@@ -139,6 +143,7 @@ impl RemoteCacheTarget {
 /// `last_accessed_at` are filled in only when the full transfer finishes.
 #[derive(Clone, Debug)]
 pub(crate) struct CacheWriteSpec {
+    pub(crate) user: String,
     pub(crate) track_id: String,
     pub(crate) codec: String,
     pub(crate) container: String,
@@ -266,6 +271,7 @@ impl TempStreamWriter {
         self.committed = true;
 
         let meta = CachedTrackMeta {
+            user: self.spec.user.clone(),
             track_id: self.spec.track_id.clone(),
             codec: self.spec.codec.clone(),
             container: self.spec.container.clone(),

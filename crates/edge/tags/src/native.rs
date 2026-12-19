@@ -45,9 +45,12 @@ pub(crate) fn read(reader: &mut (impl Read + Seek), kind: FileType) -> Fallible<
     let container = container_of(kind)?;
     let mut layout = payload::locate(reader, container).map_err(io)?;
     let rejected_tags = crate::guard::rejects_tags(reader, container);
+    let over_budget = !rejected_tags && crate::guard::exceeds_picture_budget(reader, container);
     reader.rewind().map_err(io)?;
-    let mut options = ParseOptions::new();
-    let options = options.read_tags(!rejected_tags);
+    let read_tags = !(rejected_tags || over_budget && container == Container::Mp4);
+    let options = ParseOptions::new()
+        .read_tags(read_tags)
+        .read_cover_art(!rejected_tags && !over_budget);
     let mut embedded = Embedded::default();
     let (properties, fields) = match kind {
         FileType::Mpeg => mpeg(reader, options, &mut layout, &mut embedded)?,
@@ -75,7 +78,10 @@ pub(crate) fn pictures(
     kind: FileType,
     index: usize,
 ) -> Fallible<Vec<crate::Picture>> {
-    if crate::guard::rejects_tags(reader, container_of(kind)?) {
+    let container = container_of(kind)?;
+    if crate::guard::rejects_tags(reader, container)
+        || crate::guard::exceeds_picture_budget(reader, container)
+    {
         // The tag this picture came from is not safe to decode now either.
         return Ok(Vec::new());
     }

@@ -14,6 +14,8 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Persisted metadata for one cached remote audio file on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedTrackMeta {
+    /// Authenticated user owning this cached entry.
+    pub(crate) user: String,
     /// Canonical requested track id (e.g. `"soundcloud~12345"`).
     pub(crate) track_id: String,
     /// Canonical codec name (e.g. `"opus"`, `"aac"`, `"mp3"`, `"flac"`).
@@ -38,11 +40,16 @@ pub(crate) struct CachedTrackMeta {
     pub(crate) last_accessed_at: u64,
 }
 
-/// Deterministically hash `track_id` into a 64-character lowercase hex file
-/// stem so untrusted or path-traversal track ids can never escape `cache_dir`.
-pub(crate) fn sanitize_cache_key(track_id: &str) -> String {
-    let mut material = Vec::with_capacity(24 + track_id.len());
-    material.extend_from_slice(b"timbre-stream-cache-v1\0");
+/// Deterministically hash `(user, track_id)` into a 64-character lowercase hex
+/// file stem with a length-prefixed user component so untrusted track ids
+/// cannot escape `cache_dir` and entries never collide across users.
+pub(crate) fn sanitize_cache_key(user: &str, track_id: &str) -> String {
+    let prefix = b"timbre-stream-cache-v2\0";
+    let user_len = u32::try_from(user.len()).unwrap_or(u32::MAX);
+    let mut material = Vec::with_capacity(prefix.len() + 4 + user.len() + track_id.len());
+    material.extend_from_slice(prefix);
+    material.extend_from_slice(&user_len.to_be_bytes());
+    material.extend_from_slice(user.as_bytes());
     material.extend_from_slice(track_id.as_bytes());
     let digest = sha256(&material);
     let mut hex = String::with_capacity(64);
@@ -226,7 +233,8 @@ fn clean_field(raw: &str) -> String {
 
 pub(crate) fn encode_meta(meta: &CachedTrackMeta) -> String {
     let mut out = String::with_capacity(256);
-    let _ = writeln!(out, "v=1");
+    let _ = writeln!(out, "v=2");
+    let _ = writeln!(out, "user={}", clean_field(&meta.user));
     let _ = writeln!(out, "track_id={}", clean_field(&meta.track_id));
     let _ = writeln!(out, "codec={}", clean_field(&meta.codec));
     let _ = writeln!(out, "container={}", clean_field(&meta.container));
@@ -253,6 +261,7 @@ pub(crate) fn encode_meta(meta: &CachedTrackMeta) -> String {
 
 pub(crate) fn decode_meta(raw: &str) -> Option<CachedTrackMeta> {
     let mut version_ok = false;
+    let mut user = None;
     let mut track_id = None;
     let mut codec = String::new();
     let mut container = String::new();
@@ -268,7 +277,8 @@ pub(crate) fn decode_meta(raw: &str) -> Option<CachedTrackMeta> {
     for line in raw.lines() {
         let (key, val) = line.split_once('=')?;
         match key {
-            "v" => version_ok = val == "1",
+            "v" => version_ok = val == "2",
+            "user" if !val.is_empty() => user = Some(val.to_owned()),
             "track_id" if !val.is_empty() => track_id = Some(val.to_owned()),
             "codec" => val.clone_into(&mut codec),
             "container" => val.clone_into(&mut container),
@@ -287,6 +297,7 @@ pub(crate) fn decode_meta(raw: &str) -> Option<CachedTrackMeta> {
         return None;
     }
     Some(CachedTrackMeta {
+        user: user?,
         track_id: track_id?,
         codec,
         container,

@@ -26,6 +26,7 @@ pub(crate) struct Embedded {
     wanted: Wanted,
     kept_any: bool,
     kept_front: bool,
+    kept_bytes: usize,
 }
 
 impl Default for Embedded {
@@ -36,6 +37,7 @@ impl Default for Embedded {
             wanted: Wanted::Candidates,
             kept_any: false,
             kept_front: false,
+            kept_bytes: 0,
         }
     }
 }
@@ -85,7 +87,12 @@ impl Embedded {
                 usable && (!self.kept_any || (kind == Some(FRONT_COVER) && !self.kept_front))
             }
         };
-        let keep = wanted && size <= limits::MAX_PICTURE_BYTES;
+        let keep = wanted
+            && size <= limits::MAX_PICTURE_BYTES
+            && self.kept_bytes.saturating_add(size) <= limits::MAX_TOTAL_PICTURE_BYTES;
+        if keep {
+            self.kept_bytes = self.kept_bytes.saturating_add(size);
+        }
         self.kept_any |= keep;
         self.kept_front |= keep && kind == Some(FRONT_COVER);
         self.pictures.push(Picture {
@@ -240,4 +247,43 @@ fn lrc_timestamp(line: &str) -> bool {
         && seconds.len() == 2
         && seconds.parse::<u8>().is_ok_and(|n| n < 60)
         && fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lofty::picture::{MimeType, PictureType};
+
+    fn jpeg_picture(size: usize, pic_type: PictureType) -> NativePicture {
+        let mut data = vec![0u8; size];
+        if data.len() >= 3 {
+            data[0] = 0xFF;
+            data[1] = 0xD8;
+            data[2] = 0xFF;
+        }
+        NativePicture::unchecked(data)
+            .pic_type(pic_type)
+            .mime_type(MimeType::Jpeg)
+            .build()
+    }
+
+    #[test]
+    fn embedded_tracks_total_carried_bytes() {
+        let mib = 1024 * 1024;
+        let mut embedded = Embedded::default();
+        // First usable non-front picture (20 MiB) is kept.
+        embedded.picture(jpeg_picture(20 * mib, PictureType::Other), true);
+        // Second picture (front cover, 20 MiB) would push total to 40 MiB > 32 MiB.
+        embedded.picture(jpeg_picture(20 * mib, PictureType::CoverFront), true);
+        // Third picture (front cover, 12 MiB) fits within 20 + 12 = 32 MiB.
+        embedded.picture(jpeg_picture(12 * mib, PictureType::CoverFront), true);
+
+        let total_carried: usize = embedded.pictures.iter().map(|p| p.bytes.len()).sum();
+        assert_eq!(total_carried, 32 * mib);
+        assert_eq!(embedded.pictures[0].bytes.len(), 20 * mib);
+        assert_eq!(embedded.pictures[1].bytes, [] as [u8; 0]);
+        assert_eq!(embedded.pictures[1].size, 20 * mib);
+        assert_eq!(embedded.pictures[2].bytes.len(), 12 * mib);
+        assert_eq!(embedded.kept_bytes, 32 * mib);
+    }
 }

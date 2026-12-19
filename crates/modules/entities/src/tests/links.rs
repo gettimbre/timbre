@@ -11,7 +11,7 @@ use timbre_kernel::catalog::{
 };
 use timbre_kernel::entities::Entities;
 use timbre_kernel::entity::{
-    EntityChange, EntityKind, EntityRef, LinkOrigin, ProviderId, Resolved, Retention,
+    EntityChange, EntityKind, EntityRef, LinkOrigin, ProviderId, Resolved, Retention, SnapshotScope,
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
@@ -223,4 +223,74 @@ fn an_alias_redirects_in_sync_and_resolution_and_can_be_undone() {
         .resolve_stored(&ctx, &alice, EntityKind::Track, &["sc~k2"])
         .expect("resolve");
     assert_eq!(restored[0].entity().expect("k2").canonical_id, "sc~k2");
+}
+
+#[test]
+fn linked_art_id_requires_same_user_and_public_art_scope() {
+    let catalog = Arc::new(KeyCatalog(HashMap::from([
+        ("USPUB2600001", vec!["10"]),
+        ("USACC2600002", vec!["11"]),
+    ])));
+    let (_dir, kernel, providers, _) = setup_with("linked-art-scope", move |reg| {
+        reg.provide::<dyn Catalog>(catalog as Arc<dyn Catalog>)
+            .expect("catalog");
+    });
+    let pub_art = "pa~11111111111111111111111111111111";
+    let acc_art = "pa~22222222222222222222222222222222";
+    providers.add_scoped_art("pub1", "USPUB2600001", pub_art, SnapshotScope::Public);
+    providers.add_scoped_art("acc1", "USACC2600002", acc_art, SnapshotScope::Account);
+
+    let ctx = Ctx::root(&kernel);
+    let entities = ctx.ports().get::<dyn Entities>().expect("Entities");
+    let alice = UserName::parse_canonical("alice").expect("alice");
+    let bob = UserName::parse_canonical("bob").expect("bob");
+
+    block_on(entities.materialize(
+        &ctx,
+        &alice,
+        vec![track("pub1"), track("acc1")],
+        Retention::Durable,
+    ))
+    .expect("materialize");
+
+    // Public art returns for the owning user, never for another user.
+    assert_eq!(
+        entities
+            .linked_art_id(&ctx, &alice, "10")
+            .expect("alice pub"),
+        Some(pub_art.to_owned())
+    );
+    assert_eq!(
+        entities.linked_art_id(&ctx, &bob, "10").expect("bob pub"),
+        None
+    );
+
+    // Account-scoped art is never promoted even for its owner.
+    assert_eq!(
+        entities
+            .linked_art_id(&ctx, &alice, "11")
+            .expect("alice acc"),
+        None
+    );
+
+    // Legacy rows with NULL art_scope are never promoted.
+    crate::config::shared_db(&ctx)
+        .expect("shared_db")
+        .get(&ctx)
+        .expect("db")
+        .write(|tx| {
+            tx.execute(
+                "UPDATE entities_item SET art_scope = NULL WHERE user = 'alice' AND canonical_id = 'sc~pub1'",
+                [],
+            )
+            .expect("clear art_scope");
+            Ok(())
+        })
+        .expect("write");
+    assert_eq!(
+        entities
+            .linked_art_id(&ctx, &alice, "10")
+            .expect("alice legacy null"),
+        None
+    );
 }

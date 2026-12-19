@@ -192,12 +192,19 @@ pub trait Entities: Port {
         reason: Option<Unavailability>,
     ) -> Fallible;
 
-    /// Return the remote provider artwork id (`pa~<32-hex>`) of a stored
-    /// canonical entity linked to local catalog track `local_track_id`, if any.
+    /// Return the public remote provider artwork id (`pa~<32-hex>`) of a
+    /// canonical entity owned by `user` and linked to local catalog track
+    /// `local_track_id`, if any. Account-scoped and legacy-unscoped artwork is
+    /// never returned so private covers cannot leak into shared library rows.
     ///
     /// # Errors
     /// Returns a storage failure.
-    fn linked_art_id(&self, _ctx: &Ctx, _local_track_id: &str) -> Fallible<Option<String>> {
+    fn linked_art_id(
+        &self,
+        _ctx: &Ctx,
+        _user: &UserName,
+        _local_track_id: &str,
+    ) -> Fallible<Option<String>> {
         Ok(None)
     }
 }

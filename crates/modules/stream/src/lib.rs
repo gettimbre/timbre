@@ -262,7 +262,9 @@ impl Media for StreamModule {
                 && !parsed.is_local()
             {
                 let Some(local) = local_link::linked_local(&ctx, &track_id).await else {
-                    if let Some(meta) = stream_cache.lookup_meta(&track_id) {
+                    if let Some(user) = ctx.principal().map(|p| p.user().as_str())
+                        && let Some(meta) = stream_cache.lookup_meta(user, &track_id)
+                    {
                         return Ok(PlaybackDecision::DirectPlay {
                             container: meta.container,
                             codec: meta.codec,

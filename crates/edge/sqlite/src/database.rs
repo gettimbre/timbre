@@ -352,9 +352,9 @@ impl Database {
     }
 }
 
-/// Reader pool size: the parallelism the machine offers, at least two.
+/// Reader pool size clamped to 2..=8 to stay under default open-file limits (`EMFILE`).
 fn readers_wanted() -> usize {
-    std::thread::available_parallelism().map_or(2, |count| usize::from(count).max(2))
+    std::thread::available_parallelism().map_or(2, |count| usize::from(count).clamp(2, 8))
 }
 
 /// Arm one connection with the statement watchdog: a `SQLITE_TRACE_STMT`

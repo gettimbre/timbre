@@ -191,3 +191,78 @@ fn disabled_stream_cache_does_not_write_or_serve_from_disk() {
     };
     assert_eq!(err.code(), FAKE_DOWN_CODE);
 }
+
+#[test]
+fn cached_remote_track_is_isolated_per_user_and_rejects_anonymous_requests() {
+    let payload: Vec<u8> = vec![0x3Cu8; 32_768];
+    let providers = FakeRemoteProviders::new(payload.clone());
+    let cache_dir = std::env::temp_dir().join(format!(
+        "timbre-stream-cache-isolation-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+    let toml = format!(
+        "[stream_cache]\nenabled = true\ndir = \"{}\"\nmax_bytes = 1048576\n",
+        cache_dir.display()
+    );
+    let h = support::Harness::try_new_with_providers(
+        "remote_cache_isolation",
+        &toml,
+        true,
+        Some(Arc::clone(&providers) as Arc<dyn Providers>),
+    )
+    .unwrap();
+    let alice = h.ctx_as("alice");
+    let bob = h.ctx_as("bob");
+    let anon = h.ctx_anonymous();
+    let media = h.media();
+
+    let (resp, full) = serve_and_drain(media.as_ref(), &alice, "ytm~private1", &[]).unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(full.unwrap(), payload);
+
+    providers.offline.store(true, Ordering::Relaxed);
+
+    // Bob misses the cache and hits the offline provider.
+    let Err(bob_open) = block_on(media.open(&bob, "ytm~private1")) else {
+        panic!("bob must not receive alice's cached stream");
+    };
+    assert_eq!(bob_open.code(), FAKE_DOWN_CODE);
+
+    let Err(bob_head) = block_on(media.head_stream(&bob, "ytm~private1")) else {
+        panic!("bob HEAD must not hit alice's cached stream");
+    };
+    assert_eq!(bob_head.code(), FAKE_DOWN_CODE);
+
+    let Err(bob_decide) =
+        block_on(media.decide(&bob, "ytm~private1", ClientCapabilities::default()))
+    else {
+        panic!("bob decide must not hit alice's cached stream");
+    };
+    assert_eq!(bob_decide.code(), FAKE_DOWN_CODE);
+
+    // Anonymous callers get Unauthenticated without touching the cache.
+    let Err(anon_open) = block_on(media.open(&anon, "ytm~private1")) else {
+        panic!("anonymous open must fail");
+    };
+    assert_eq!(anon_open.code(), timbre_stream::failures::UNAUTHENTICATED);
+
+    let Err(anon_head) = block_on(media.head_stream(&anon, "ytm~private1")) else {
+        panic!("anonymous HEAD must fail");
+    };
+    assert_eq!(anon_head.code(), timbre_stream::failures::UNAUTHENTICATED);
+
+    let Err(anon_decide) =
+        block_on(media.decide(&anon, "ytm~private1", ClientCapabilities::default()))
+    else {
+        panic!("anonymous decide must fail");
+    };
+    assert_eq!(anon_decide.code(), timbre_stream::failures::UNAUTHENTICATED);
+
+    // Alice still gets a clean cache hit while offline.
+    let (resp, cached) = serve_and_drain(media.as_ref(), &alice, "ytm~private1", &[]).unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(cached.unwrap(), payload);
+
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}

@@ -118,7 +118,7 @@ pub(crate) async fn open_cached(
     direct_pool: &Arc<PermitPool>,
     track_id: &str,
 ) -> Fallible<Option<Box<dyn Asset>>> {
-    if !stream_cache.is_enabled() {
+    if !stream_cache.is_enabled() || ctx.principal().is_none() {
         return Ok(None);
     }
     let started = Instant::now();

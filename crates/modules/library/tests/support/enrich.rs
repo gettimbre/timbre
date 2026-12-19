@@ -110,7 +110,12 @@ impl Entities for FakeEntities {
     ) -> Fallible {
         Ok(())
     }
-    fn linked_art_id(&self, _: &Ctx, local_track_id: &str) -> Fallible<Option<String>> {
+    fn linked_art_id(
+        &self,
+        _: &Ctx,
+        _: &timbre_kernel::identity::UserName,
+        local_track_id: &str,
+    ) -> Fallible<Option<String>> {
         Ok((local_track_id == self.linked_track_id).then(|| self.art_id.clone()))
     }
 }
@@ -309,6 +314,15 @@ pub(crate) fn build_ctx(
     port: u16,
     linked: Option<(String, Vec<u8>, Arc<AtomicUsize>)>,
 ) -> (Ctx, Shared) {
+    build_ctx_with(fixture, port, linked, |reg, res| (reg, res))
+}
+
+pub(crate) fn build_ctx_with(
+    fixture: &Fixture,
+    port: u16,
+    linked: Option<(String, Vec<u8>, Arc<AtomicUsize>)>,
+    extra: impl FnOnce(Registry, Resources) -> (Registry, Resources),
+) -> (Ctx, Shared) {
     let config_path = fixture.data("enrich-config.toml");
     let config_text = format!(
         "[library]\nroots = ['{}']\nscan_workers = 2\nwatch = false\nscan_on_start = false\nenrich_cover_art = true\nenrich_negative_ttl_secs = 3600\n",
@@ -334,9 +348,10 @@ pub(crate) fn build_ctx(
         ))))
         .unwrap();
 
-    let mut reg = Registry::new()
+    let reg = Registry::new()
         .module("library", timbre_library::register)
         .unwrap();
+    let (mut reg, resources) = extra(reg, resources);
     if let Some((tid, bytes, remote_hits)) = linked {
         reg.provide::<dyn Entities>(Arc::new(FakeEntities {
             linked_track_id: tid,

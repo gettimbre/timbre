@@ -15,6 +15,8 @@ pub(crate) const MAX_CUES: usize = 20_000;
 pub(crate) const MAX_PICTURES: usize = 16;
 /// Largest picture whose bytes are carried out of the reader.
 pub(crate) const MAX_PICTURE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum combined bytes of all pictures kept in memory for one file.
+pub(crate) const MAX_TOTAL_PICTURE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Cut `value` to at most `limit` bytes, on a character boundary.
 pub(crate) fn text(mut value: String, limit: usize) -> String {

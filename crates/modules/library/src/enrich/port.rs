@@ -30,6 +30,9 @@ pub(super) async fn try_provider_art(
     let Some(track_id) = target.sample_track_id else {
         return Ok(None);
     };
+    let Some(user) = ctx.principal().map(|p| p.user().clone()) else {
+        return Ok(None);
+    };
     let (Some(entities), Some(remote_art)) = (
         ctx.ports().get::<dyn Entities>(),
         ctx.ports().get::<dyn RemoteArtwork>(),
@@ -39,7 +42,7 @@ pub(super) async fn try_provider_art(
     let tid_str = track_id.to_string();
     let e_ctx = ctx.clone();
     let linked = ctx
-        .blocking(move || entities.linked_art_id(&e_ctx, &tid_str))
+        .blocking(move || entities.linked_art_id(&e_ctx, &user, &tid_str))
         .await??;
     let Some(raw_art_id) = linked else {
         return Ok(None);

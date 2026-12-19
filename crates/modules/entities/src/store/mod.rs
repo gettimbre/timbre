@@ -13,7 +13,9 @@ use timbre_edge_sqlite::json;
 use timbre_edge_sqlite::rusqlite::{Connection, OptionalExtension as _, params};
 use timbre_kernel::Fallible;
 use timbre_kernel::catalog::{TrackKey, normalize_key};
-use timbre_kernel::entity::{Entity, LinkOrigin, ProviderId, Retention, Unavailability};
+use timbre_kernel::entity::{
+    Entity, LinkOrigin, ProviderId, Retention, SnapshotScope, Unavailability,
+};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::ProviderItem;
 
@@ -162,14 +164,14 @@ INSERT INTO entities_item (
     title, artists_json, album_ref, album_name, duration_ms,
     isrc, art_id, explicit, track_number, disc_number, year,
     region, playable_formats_json, provider_liked, meta_json,
-    first_missing_at_ms, unavailable_code, archivable, mbid
+    first_missing_at_ms, unavailable_code, archivable, mbid, art_scope
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10, 1,
     ?11, ?12, ?13, ?14, ?15,
     ?16, ?17, ?18, ?19, ?20, ?21,
     ?22, ?23, ?24, ?25,
-    NULL, NULL, ?26, ?27
+    NULL, NULL, ?26, ?27, ?28
 )
 ON CONFLICT(user, canonical_id) DO UPDATE SET
     delivery = excluded.delivery,
@@ -201,6 +203,7 @@ ON CONFLICT(user, canonical_id) DO UPDATE SET
     meta_json = excluded.meta_json,
     archivable = excluded.archivable,
     mbid = excluded.mbid,
+    art_scope = excluded.art_scope,
     first_missing_at_ms = NULL,
     unavailable_code = NULL";
 
@@ -274,6 +277,10 @@ pub(crate) fn upsert_materialized(
                 .mbid
                 .as_deref()
                 .and_then(|raw| normalize_key(TrackKey::RecordingMbid, raw)),
+            s.art_id.as_ref().map(|_| match item.scope {
+                SnapshotScope::Public => 0_i64,
+                SnapshotScope::Account => 1_i64,
+            }),
         ],
     )
     .map_err(|e| sql_err(&e))?;

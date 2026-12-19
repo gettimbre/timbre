@@ -103,6 +103,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.migration("entities", 1, include_str!("schema.sql"))?;
     registry.migration("entities", 2, include_str!("meta.sql"))?;
     registry.migration("entities", 3, include_str!("links.sql"))?;
+    registry.migration("entities", 4, include_str!("art_scope.sql"))?;
     registry.permission(
         archive::ARCHIVE,
         "Download remote tracks into the shared library",

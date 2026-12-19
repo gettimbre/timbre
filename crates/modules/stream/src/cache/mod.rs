@@ -67,21 +67,21 @@ impl StreamCache {
         self.config.enabled && self.config.max_bytes > 0
     }
 
-    /// Look up cached metadata for `track_id` (used by `Media::decide`) without
-    /// opening the audio file for reading, verifying the audio file still exists
-    /// on disk with its expected non-zero byte length.
-    pub(crate) fn lookup_meta(&self, track_id: &str) -> Option<CachedTrackMeta> {
-        if !self.is_enabled() {
+    /// Look up cached metadata for `(user, track_id)` (used by `Media::decide`)
+    /// without opening the audio file for reading, verifying the audio file
+    /// still exists on disk with its expected non-zero byte length.
+    pub(crate) fn lookup_meta(&self, user: &str, track_id: &str) -> Option<CachedTrackMeta> {
+        if !self.is_enabled() || user.is_empty() {
             return None;
         }
-        let stem = sanitize_cache_key(track_id);
+        let stem = sanitize_cache_key(user, track_id);
         let meta = {
             let mut guard = self.index.lock().unwrap_or_else(PoisonError::into_inner);
             self.ensure_loaded(&mut guard);
             guard
                 .entries
                 .get(&stem)
-                .filter(|m| m.track_id == track_id && m.size_bytes > 0)
+                .filter(|m| m.user == user && m.track_id == track_id && m.size_bytes > 0)
                 .cloned()?
         };
         let path = audio_path(&self.config.dir, &stem);
@@ -97,8 +97,9 @@ impl StreamCache {
         Some(meta)
     }
 
-    /// Open a valid cached audio file for `track_id`, updating its LRU access
-    /// time. Returns `None` on miss or if the on-disk file disappeared/corrupted.
+    /// Open a valid cached audio file for the authenticated user and `track_id`,
+    /// updating its LRU access time. Returns `None` without touching disk for
+    /// anonymous callers, on miss, or if the on-disk file disappeared/corrupted.
     pub(crate) fn open_cached(
         &self,
         ctx: &Ctx,
@@ -107,14 +108,18 @@ impl StreamCache {
         if !self.is_enabled() {
             return None;
         }
-        let stem = sanitize_cache_key(track_id);
+        let user = ctx.principal()?.user().as_str();
+        if user.is_empty() {
+            return None;
+        }
+        let stem = sanitize_cache_key(user, track_id);
         let meta = {
             let mut guard = self.index.lock().unwrap_or_else(PoisonError::into_inner);
             self.ensure_loaded(&mut guard);
             guard
                 .entries
                 .get(&stem)
-                .filter(|m| m.track_id == track_id && m.size_bytes > 0)
+                .filter(|m| m.user == user && m.track_id == track_id && m.size_bytes > 0)
                 .cloned()?
         };
 
@@ -158,7 +163,7 @@ impl StreamCache {
         ctx: &Ctx,
         spec: CacheWriteSpec,
     ) -> Option<TempStreamWriter> {
-        if !self.is_enabled() {
+        if !self.is_enabled() || spec.user.is_empty() {
             return None;
         }
         if !is_cacheable_duration(
@@ -189,7 +194,7 @@ impl StreamCache {
             let mut guard = self.index.lock().unwrap_or_else(PoisonError::into_inner);
             self.ensure_loaded(&mut guard);
         }
-        let stem = sanitize_cache_key(&spec.track_id);
+        let stem = sanitize_cache_key(&spec.user, &spec.track_id);
         let (tmp_path, file) = match create_temp_file(&self.config.dir, &stem, "part") {
             Ok(pair) => pair,
             Err(err) => {

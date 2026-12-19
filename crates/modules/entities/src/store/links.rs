@@ -6,6 +6,7 @@ use crate::failures::EntitiesFailure;
 use timbre_edge_sqlite::rusqlite::{Connection, OptionalExtension as _, params};
 use timbre_kernel::Fallible;
 use timbre_kernel::entity::{Delivery, EntityKind, LinkOrigin};
+use timbre_kernel::identity::UserName;
 
 /// Override state: the user linked this local track by hand.
 pub(crate) const OVERRIDE_PINNED: i64 = 1;
@@ -204,20 +205,27 @@ pub(crate) fn winning_local(
     .map_err(|e| sql_err(&e))
 }
 
-/// Return a remote provider artwork id (`pa~<32-hex>`) from a canonical entity
-/// linked to `local_track_id`, preferring user-pinned and highest-confidence
-/// links.
-pub(crate) fn linked_art_id(sql: &Connection, local_track_id: &str) -> Fallible<Option<String>> {
+/// Return a public remote provider artwork id (`pa~<32-hex>`) from a canonical
+/// entity owned by `user` and linked to `local_track_id`, preferring user-pinned
+/// and highest-confidence links. Account-scoped (`1`) and legacy (`NULL`) rows
+/// are excluded so private covers never promote into shared library albums.
+pub(crate) fn linked_art_id(
+    sql: &Connection,
+    user: &UserName,
+    local_track_id: &str,
+) -> Fallible<Option<String>> {
     sql.query_row(
         "SELECT i.art_id
          FROM entities_source_link l
          JOIN entities_item i
            ON i.user = l.user AND i.canonical_id = l.canonical_id
-         WHERE l.source = ?1 AND l.native = ?2 AND l.origin != ?3
+         WHERE l.user = ?1 AND l.source = ?2 AND l.native = ?3 AND l.origin != ?4
+           AND i.art_scope = 0
            AND i.art_id IS NOT NULL AND i.art_id != ''
-         ORDER BY CASE l.origin WHEN ?4 THEN 0 ELSE 1 END, l.confidence DESC, i.touched_at_ms DESC
+         ORDER BY CASE l.origin WHEN ?5 THEN 0 ELSE 1 END, l.confidence DESC, i.touched_at_ms DESC
          LIMIT 1",
         params![
+            user.as_str(),
             LOCAL,
             local_track_id,
             LinkOrigin::Suggested.code(),

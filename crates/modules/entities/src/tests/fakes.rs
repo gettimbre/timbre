@@ -89,9 +89,26 @@ impl StubProviders {
             remembered_art: AtomicUsize::new(0),
         }
     }
-}
+    /// Make `sc~<native>` fetchable with the given `isrc`, `art_id` and `scope`.
+    pub(super) fn add_scoped_art(
+        &self,
+        native: &str,
+        isrc: &str,
+        art_id: &str,
+        scope: SnapshotScope,
+    ) {
+        self.add_keyed(native, isrc);
+        if let Some(item) = self
+            .fetchable
+            .lock()
+            .expect("lock")
+            .get_mut(&format!("sc~{native}"))
+        {
+            item.snapshot.art_id = Some(art_id.to_owned());
+            item.scope = scope;
+        }
+    }
 
-impl StubProviders {
     /// Make `sc~<native>` fetchable as a byte track carrying `isrc`.
     pub(super) fn add_keyed(&self, native: &str, isrc: &str) {
         let sc = ProviderId::parse("sc").expect("sc");
